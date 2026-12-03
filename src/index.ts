@@ -4,6 +4,7 @@ import { handleRankClaimButton } from './commands/rankHelper.js';
 import { config, formatMoney } from './config.js';
 import { CasinoDatabase } from './db/database.js';
 import { deploySlashCommands } from './deploy-commands.js';
+import { dispatchPrefixCommand } from './prefixAdapter.js';
 import { ApironeService } from './services/apirone.js';
 import { startWebhookServer } from './services/webhookServer.js';
 import type { BotContext, CommandModule } from './types.js';
@@ -16,7 +17,7 @@ async function main(): Promise<void> {
   const db = new CasinoDatabase(config.dbPath);
   const apirone = new ApironeService();
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
   });
 
   const commandMap = new Map<string, CommandModule>(allCommands.map((c) => [c.data.name, c]));
@@ -43,6 +44,10 @@ async function main(): Promise<void> {
         console.error('[Discord] Auto command deploy failed:', err);
       }
     }
+  });
+
+  client.on(Events.MessageCreate, async (message) => {
+    await dispatchPrefixCommand(message, commandMap, ctx);
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {

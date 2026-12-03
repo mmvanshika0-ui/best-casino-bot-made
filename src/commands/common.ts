@@ -9,7 +9,10 @@ export const helpCommand: CommandModule = {
   async execute(interaction) {
     const embed = new EmbedBuilder()
       .setColor(0x38bdf8)
-      .setTitle('Casino Bot Command Guide')
+      .setTitle('Casino Bot Command Guide (Use / or .)')
+      .setDescription(
+        'Every command works with **both `/command` and `.command`** (e.g. `.bal`, `.hb`, `.dep ltc 10`, `.wd ltc 10 <addr>`, `.cf 5 h`, `.slots 5`, `.crash 5`, `.bj 5`, `.mines 5 3`).',
+      )
       .addFields(
         {
           name: 'Crypto & Wallet (Apirone)',

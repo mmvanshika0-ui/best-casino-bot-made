@@ -11,6 +11,7 @@ import {
 import { formatMoney, parseAmountCents } from '../config.js';
 import {
   renderBlackjackTableImage,
+  renderCrashAnimatedGif,
   renderCrashGraphImage,
   renderHiloImage,
   renderMinesBoardImage,
@@ -439,16 +440,29 @@ export const crashCommand: CommandModule = {
 
     const makePayload = (state: 'running' | 'cashed' | 'crashed', mult: number) => {
       const payout = state === 'crashed' ? 0 : Math.floor(betCents * mult);
-      const png = renderCrashGraphImage({
-        currentMultiplier: mult,
+      if (state === 'running') {
+        const png = renderCrashGraphImage({
+          currentMultiplier: mult,
+          crashPoint,
+          betCents,
+          payoutCents: payout,
+          state,
+        });
+        return {
+          embeds: [new EmbedBuilder().setColor(0x38bdf8).setTitle('Crash • Rocket Launching').setImage('attachment://crash.png')],
+          files: [new AttachmentBuilder(png, { name: 'crash.png' })],
+        };
+      }
+      const gif = renderCrashAnimatedGif({
+        finalMultiplier: mult,
         crashPoint,
         betCents,
         payoutCents: payout,
         state,
       });
       return {
-        embeds: [new EmbedBuilder().setColor(state === 'crashed' ? 0xf43f5e : state === 'cashed' ? 0x22c55e : 0x38bdf8).setTitle('Crash').setImage('attachment://crash.png')],
-        files: [new AttachmentBuilder(png, { name: 'crash.png' })],
+        embeds: [new EmbedBuilder().setColor(state === 'crashed' ? 0xf43f5e : 0x22c55e).setTitle('Crash').setImage('attachment://crash.gif')],
+        files: [new AttachmentBuilder(gif, { name: 'crash.gif' })],
       };
     };
 
@@ -494,7 +508,7 @@ export const crashCommand: CommandModule = {
 
     const timer = setInterval(async () => {
       if (settledDone) return;
-      currentMult = Number((currentMult * 1.16 + 0.04).toFixed(2));
+      currentMult = Number((currentMult * 1.11 + 0.03).toFixed(2));
       if (autoCashout && currentMult >= autoCashout && autoCashout <= crashPoint) {
         await finalize(true, autoCashout);
         return;
@@ -508,7 +522,7 @@ export const crashCommand: CommandModule = {
       } catch {
         clearInterval(timer);
       }
-    }, 1150);
+    }, 900);
   },
 };
 

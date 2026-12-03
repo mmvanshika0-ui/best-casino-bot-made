@@ -11,6 +11,7 @@ COPY package*.json ./
 RUN npm ci
 
 COPY tsconfig.json ./
+COPY assets ./assets
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
 

@@ -7,7 +7,7 @@ import {
   renderLimboImage,
   renderPlinkoBoardImage,
   renderRouletteResultImage,
-  renderSlotsMachineImage,
+  renderSlotsAnimatedGif,
 } from '../graphics/casinoCards.js';
 import { deriveFloat, deriveFloats, deriveInt, fairShuffle } from '../services/fairness.js';
 import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
@@ -73,6 +73,7 @@ async function runSimpleGame(
     multiplier: number;
     outcome: 'win' | 'loss' | 'push';
     png: Buffer;
+    fileName?: string;
     title: string;
     description: string;
     color: number;
@@ -115,14 +116,15 @@ async function runSimpleGame(
       details: res.details,
     });
 
-    const attachment = new AttachmentBuilder(res.png, { name: `${game}.png` });
+    const fileName = res.fileName ?? `${game}.png`;
+    const attachment = new AttachmentBuilder(res.png, { name: fileName });
     const embed = new EmbedBuilder()
       .setColor(res.color)
       .setTitle(res.title)
       .setDescription(
         `${res.description}\n**Balance:** ${formatMoney(settled.newBalanceCents)} • **Bet ID:** \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
       )
-      .setImage(`attachment://${game}.png`);
+      .setImage(`attachment://${fileName}`);
 
     await interaction.reply({
       embeds: [embed],
@@ -246,7 +248,8 @@ export const slotsCommand: CommandModule = {
         payoutCents,
         multiplier: totalMult,
         outcome: payoutCents >= betCents ? 'win' : payoutCents > 0 ? 'push' : 'loss',
-        png: renderSlotsMachineImage({ grid, betCents, payoutCents, multiplier: totalMult, winLines }),
+        png: renderSlotsAnimatedGif({ grid, betCents, payoutCents, multiplier: totalMult, winLines }),
+        fileName: 'slots.gif',
         title: `Neon Slots • ${won ? `${totalMult}x Win!` : 'Spin Complete'}`,
         description: won ? `Hit payline(s) for **${formatMoney(payoutCents)}**!` : 'No winning payline this spin.',
         color: won ? 0xfbbf24 : 0x64748b,

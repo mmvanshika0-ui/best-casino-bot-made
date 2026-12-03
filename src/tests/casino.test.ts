@@ -6,6 +6,7 @@ import { CasinoDatabase } from '../db/database.js';
 import {
   renderBlackjackTableImage,
   renderCoinflipImage,
+  renderCrashAnimatedGif,
   renderCrashGraphImage,
   renderDiceSliderImage,
   renderHiloImage,
@@ -17,9 +18,11 @@ import {
   renderProfileCardImage,
   renderRankProgressImage,
   renderRouletteResultImage,
+  renderSlotsAnimatedGif,
   renderSlotsMachineImage,
   renderTowersImage,
 } from '../graphics/casinoCards.js';
+import { COMMAND_ALIASES } from '../prefixAdapter.js';
 import { ApironeService } from '../services/apirone.js';
 import { deriveFloat, fairShuffle } from '../services/fairness.js';
 
@@ -226,15 +229,43 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
     }),
     'hilo',
   );
+
+  // Verify animated GIF generators produce valid GIF89a headers
+  const slotsGif = renderSlotsAnimatedGif({
+    grid: [
+      ['777', '777', '777'],
+      ['DIA', 'CRN', 'BEL'],
+      ['CHR', 'STR', 'CHR'],
+    ],
+    betCents: 10_00,
+    payoutCents: 150_00,
+    multiplier: 15,
+    winLines: [0],
+  });
+  assert.ok(slotsGif.length > 10_000, `slotsGif too small (${slotsGif.length})`);
+  assert.equal(slotsGif.subarray(0, 6).toString('ascii'), 'GIF89a');
+
+  const crashGif = renderCrashAnimatedGif({
+    finalMultiplier: 3.45,
+    crashPoint: 3.45,
+    betCents: 25_00,
+    payoutCents: 0,
+    state: 'crashed',
+  });
+  assert.ok(crashGif.length > 10_000, `crashGif too small (${crashGif.length})`);
+  assert.equal(crashGif.subarray(0, 6).toString('ascii'), 'GIF89a');
 });
 
-test('Slash command registry has unique valid definitions', () => {
+test('Slash command registry and prefix aliases are valid', () => {
   const names = new Set<string>();
   for (const cmd of allCommands) {
     const json = cmd.data.toJSON();
     assert.ok(json.name.length > 0);
     assert.equal(names.has(json.name), false, `Duplicate command: ${json.name}`);
     names.add(json.name);
+  }
+  for (const [alias, target] of Object.entries(COMMAND_ALIASES)) {
+    assert.ok(names.has(target), `Prefix alias .${alias} points to unknown command ${target}`);
   }
   assert.ok(names.size >= 30, `Expected >= 30 commands, got ${names.size}`);
 });

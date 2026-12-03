@@ -1,6 +1,47 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { formatMoney, RANK_TIERS, type RankTier } from '../config.js';
 import type { HouseCoinBalance } from '../services/apirone.js';
-import { drawPlayingCard, escapeXml, footerBar, headerBar, renderSvgToPng, svgShell } from './renderer.js';
+import {
+  drawPlayingCard,
+  escapeXml,
+  footerBar,
+  headerBar,
+  renderSvgFramesToGif,
+  renderSvgToPng,
+  svgShell,
+} from './renderer.js';
+
+const SLOT_ASSET_FILES: Record<string, string> = {
+  '777': 'slot_777.jpg',
+  DIA: 'slot_dia.jpg',
+  CRN: 'slot_crn.jpg',
+  BEL: 'slot_bel.jpg',
+  STR: 'slot_str.jpg',
+  CHR: 'slot_chr.jpg',
+};
+
+const slotIconCache = new Map<string, string>();
+
+function getSlotIconUri(sym: string): string | null {
+  const cached = slotIconCache.get(sym);
+  if (cached) return cached;
+  const file = SLOT_ASSET_FILES[sym];
+  if (!file) return null;
+
+  const candidates = [
+    path.resolve(process.cwd(), 'assets', file),
+    path.resolve(import.meta.dirname, '..', '..', 'assets', file),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const uri = `data:image/jpeg;base64,${fs.readFileSync(p).toString('base64')}`;
+      slotIconCache.set(sym, uri);
+      return uri;
+    }
+  }
+  return null;
+}
 
 export function renderHouseBalanceImage(coins: HouseCoinBalance[], totalUsdCents: number, sandbox: boolean): Buffer {
   const width = 940;
@@ -271,6 +312,122 @@ export function renderMinesBoardImage(params: {
   return renderSvgToPng(svgShell(width, height, accent, body));
 }
 
+function buildCrashSvg(params: {
+  currentMultiplier: number;
+  crashPoint: number;
+  betCents: number;
+  payoutCents: number;
+  state: 'running' | 'cashed' | 'crashed';
+  flamePulse?: number;
+}): string {
+  const width = 900;
+  const height = 430;
+  const accent = params.state === 'crashed' ? '#F43F5E' : params.state === 'cashed' ? '#22C55E' : '#38BDF8';
+  const badge =
+    params.state === 'crashed'
+      ? `CRASHED @ ${params.crashPoint.toFixed(2)}x`
+      : params.state === 'cashed'
+        ? 'CASHED OUT!'
+        : 'ROCKET LAUNCHING';
+
+  const gx = 46;
+  const gy = 112;
+  const gw = 548;
+  const gh = 246;
+
+  const progress = Math.min(1, Math.log(Math.max(1, params.currentMultiplier)) / Math.log(10));
+  const startX = gx + 22;
+  const startY = gy + gh - 20;
+  const endX = startX + progress * (gw - 68);
+  const endY = startY - Math.pow(progress, 0.82) * (gh - 52);
+  const ctrlX = startX + (endX - startX) * 0.65;
+  const ctrlY = startY - 4;
+
+  // Tangent angle at t=1 of quadratic Bezier is vector (end - ctrl)
+  const dx = Math.max(1, endX - ctrlX);
+  const dy = endY - ctrlY;
+  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const flameScale = 0.85 + 0.3 * (params.flamePulse ?? 0.5);
+
+  //Deterministic space starfield inside chart
+  const stars = Array.from({ length: 28 }, (_, i) => {
+    const sx = gx + 16 + ((i * 97 + 23) % (gw - 32));
+    const sy = gy + 16 + ((i * 53 + 17) % (gh - 32));
+    const sr = i % 4 === 0 ? 1.8 : 1.0;
+    const op = i % 3 === 0 ? 0.75 : 0.35;
+    return `<circle cx="${sx}" cy="${sy}" r="${sr}" fill="#E2E8F0" fill-opacity="${op}"/>`;
+  }).join('');
+
+  const rocketOrBoom =
+    params.state === 'crashed'
+      ? `
+        <g transform="translate(${endX}, ${endY})">
+          <circle r="34" fill="#F43F5E" fill-opacity="0.22"/>
+          <polygon points="0,-32 8,-10 30,-16 14,2 28,22 6,12 -4,32 -12,10 -32,16 -14,-4 -26,-24 -6,-12" fill="#F59E0B" stroke="#FEF08A" stroke-width="2"/>
+          <circle r="11" fill="#FEF2F2"/>
+        </g>
+      `
+      : `
+        <g transform="translate(${endX}, ${endY}) rotate(${angleDeg})">
+          <!-- Thruster Exhaust Plume -->
+          <polygon points="-16,-7 -${Math.round(38 * flameScale)},0 -16,7" fill="#F59E0B" fill-opacity="0.92"/>
+          <polygon points="-16,-4 -${Math.round(28 * flameScale)},0 -16,4" fill="#FEF08A"/>
+          <!-- Side Fins -->
+          <polygon points="-14,-8 -22,-16 -6,-8" fill="${accent}"/>
+          <polygon points="-14,8 -22,16 -6,8" fill="${accent}"/>
+          <!-- Rocket Fuselage -->
+          <path d="M -16,-9 L 10,-9 Q 24,-7 30,0 Q 24,7 10,9 L -16,9 Z" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+          <!-- Nosecone Accent -->
+          <path d="M 14,-8.5 Q 24,-6.5 30,0 Q 24,6.5 14,8.5 Z" fill="${accent}"/>
+          <!-- Cockpit Glass -->
+          <circle cx="4" cy="0" r="4.8" fill="#0F172A" stroke="#38BDF8" stroke-width="1.8"/>
+          <circle cx="5.2" cy="-1.2" r="1.4" fill="#BAE6FD"/>
+        </g>
+      `;
+
+  const body = `
+    <defs>
+      <linearGradient id="spaceBg" x1="0%" y1="100%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#050816"/>
+        <stop offset="60%" stop-color="#0B132B"/>
+        <stop offset="100%" stop-color="#141838"/>
+      </linearGradient>
+      <linearGradient id="crashArea" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="${accent}" stop-opacity="0.34"/>
+        <stop offset="100%" stop-color="${accent}" stop-opacity="0.02"/>
+      </linearGradient>
+    </defs>
+    ${headerBar(width, 'CRASH SPACEFLIGHT', `Wager: ${formatMoney(params.betCents)} • Live Multiplier Trajectory`, badge, accent)}
+    <rect x="${gx}" y="${gy}" width="${gw}" height="${gh}" rx="16" fill="url(#spaceBg)" stroke="#1E293B" stroke-width="1.8"/>
+    ${stars}
+    <line x1="${gx}" y1="${gy + 62}" x2="${gx + gw}" y2="${gy + 62}" stroke="#1E293B" stroke-dasharray="4 5"/>
+    <line x1="${gx}" y1="${gy + 124}" x2="${gx + gw}" y2="${gy + 124}" stroke="#1E293B" stroke-dasharray="4 5"/>
+    <line x1="${gx}" y1="${gy + 186}" x2="${gx + gw}" y2="${gy + 186}" stroke="#1E293B" stroke-dasharray="4 5"/>
+    <text x="${gx + 12}" y="${gy + 58}" fill="#475569" font-size="11" font-weight="700" font-family="DejaVu Sans Mono, Consolas, monospace">5.00x</text>
+    <text x="${gx + 12}" y="${gy + 120}" fill="#475569" font-size="11" font-weight="700" font-family="DejaVu Sans Mono, Consolas, monospace">2.50x</text>
+    <text x="${gx + 12}" y="${gy + 182}" fill="#475569" font-size="11" font-weight="700" font-family="DejaVu Sans Mono, Consolas, monospace">1.50x</text>
+
+    <!-- Glowing Area Fill & Curve -->
+    <path d="M ${startX} ${startY} Q ${ctrlX} ${ctrlY} ${endX} ${endY} L ${endX} ${startY} Z" fill="url(#crashArea)"/>
+    <path d="M ${startX} ${startY} Q ${ctrlX} ${ctrlY} ${endX} ${endY}" fill="none" stroke="${accent}" stroke-width="6" stroke-opacity="0.28" stroke-linecap="round"/>
+    <path d="M ${startX} ${startY} Q ${ctrlX} ${ctrlY} ${endX} ${endY}" fill="none" stroke="${accent}" stroke-width="3.5" stroke-linecap="round"/>
+
+    <text x="${gx + gw / 2}" y="${gy + 138}" text-anchor="middle" fill="${accent}" font-size="62" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.currentMultiplier.toFixed(2)}x</text>
+    ${rocketOrBoom}
+
+    <rect x="614" y="112" width="250" height="246" rx="16" fill="#0D1528" fill-opacity="0.92" stroke="#1E293B" stroke-width="1.5"/>
+    <text x="638" y="154" fill="#94A3B8" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">BET AMOUNT</text>
+    <text x="638" y="186" fill="#F8FAFC" font-size="24" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
+    <line x1="638" y1="208" x2="840" y2="208" stroke="#1E293B"/>
+    <text x="638" y="238" fill="#94A3B8" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">PAYOUT</text>
+    <text x="638" y="272" fill="${accent}" font-size="28" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
+    <rect x="638" y="298" width="202" height="36" rx="10" fill="${accent}" fill-opacity="0.14" stroke="${accent}" stroke-opacity="0.4"/>
+    <text x="739" y="321" text-anchor="middle" fill="${accent}" font-size="12.5" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.state === 'running' ? 'CASH OUT BEFORE CRASH!' : `CRASH POINT: ${params.crashPoint.toFixed(2)}x`}</text>
+    ${footerBar(width, height, 'Provably Fair Exponential Crash Engine', '98% RTP Rocket')}
+  `;
+  return svgShell(width, height, accent, body);
+}
+
 export function renderCrashGraphImage(params: {
   currentMultiplier: number;
   crashPoint: number;
@@ -278,54 +435,55 @@ export function renderCrashGraphImage(params: {
   payoutCents: number;
   state: 'running' | 'cashed' | 'crashed';
 }): Buffer {
-  const width = 900;
-  const height = 430;
-  const accent = params.state === 'crashed' ? '#F43F5E' : params.state === 'cashed' ? '#22C55E' : '#38BDF8';
-  const badge = params.state === 'crashed' ? `CRASHED @ ${params.crashPoint.toFixed(2)}x` : params.state === 'cashed' ? 'CASHED OUT!' : 'ROCKET FLYING';
-
-  const gx = 52;
-  const gy = 114;
-  const gw = 540;
-  const gh = 240;
-
-  const progress = Math.min(1, Math.log(Math.max(1, params.currentMultiplier)) / Math.log(10));
-  const endX = gx + 30 + progress * (gw - 50);
-  const endY = gy + gh - 20 - Math.pow(progress, 0.85) * (gh - 45);
-  const ctrlX = gx + (endX - gx) * 0.65;
-  const ctrlY = gy + gh - 25;
-
-  const body = `
-    ${headerBar(width, 'CRASH MULTIPLIER', `Wager: ${formatMoney(params.betCents)} • Live Rocket Curve`, badge, accent)}
-    <rect x="${gx}" y="${gy}" width="${gw}" height="${gh}" rx="14" fill="#0B1222" stroke="#1E293B" stroke-width="1.5"/>
-    <line x1="${gx}" y1="${gy + 60}" x2="${gx + gw}" y2="${gy + 60}" stroke="#1E293B" stroke-dasharray="4 4"/>
-    <line x1="${gx}" y1="${gy + 120}" x2="${gx + gw}" y2="${gy + 120}" stroke="#1E293B" stroke-dasharray="4 4"/>
-    <line x1="${gx}" y1="${gy + 180}" x2="${gx + gw}" y2="${gy + 180}" stroke="#1E293B" stroke-dasharray="4 4"/>
-    <path d="M ${gx + 16} ${gy + gh - 16} Q ${ctrlX} ${ctrlY} ${endX} ${endY}" fill="none" stroke="${accent}" stroke-width="5" stroke-linecap="round"/>
-    <circle cx="${endX}" cy="${endY}" r="9" fill="#F8FAFC" stroke="${accent}" stroke-width="4"/>
-    <text x="${gx + gw / 2}" y="${gy + 135}" text-anchor="middle" fill="${accent}" font-size="60" font-weight="900" font-family="Segoe UI, Arial, sans-serif">${params.currentMultiplier.toFixed(2)}x</text>
-
-    <rect x="616" y="114" width="248" height="240" rx="14" fill="#111A2E" stroke="#1E293B"/>
-    <text x="640" y="156" fill="#94A3B8" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">BET AMOUNT</text>
-    <text x="640" y="186" fill="#F8FAFC" font-size="22" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
-    <text x="640" y="232" fill="#94A3B8" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">CURRENT PAYOUT</text>
-    <text x="640" y="264" fill="${accent}" font-size="26" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
-    <text x="640" y="314" fill="#64748B" font-size="12" font-weight="600" font-family="Segoe UI, Arial, sans-serif">${params.state === 'running' ? 'Press Cash Out before crash!' : `Crash point: ${params.crashPoint.toFixed(2)}x`}</text>
-    ${footerBar(width, height, 'Provably Fair Exponential Crash Engine', '99% RTP Curve')}
-  `;
-  return renderSvgToPng(svgShell(width, height, accent, body));
+  return renderSvgToPng(buildCrashSvg(params));
 }
 
-export function renderSlotsMachineImage(params: {
-  grid: string[][]; // 3 rows x 3 cols
+export function renderCrashAnimatedGif(params: {
+  finalMultiplier: number;
+  crashPoint: number;
+  betCents: number;
+  payoutCents: number;
+  state: 'cashed' | 'crashed';
+}): Buffer {
+  const frameCount = 10;
+  const svgs: string[] = [];
+  for (let f = 0; f < frameCount; f++) {
+    const isLast = f === frameCount - 1;
+    const t = f / (frameCount - 1);
+    const mult = isLast
+      ? params.finalMultiplier
+      : Number((1 + (params.finalMultiplier - 1) * Math.pow(t, 1.35)).toFixed(2));
+    svgs.push(
+      buildCrashSvg({
+        currentMultiplier: mult,
+        crashPoint: params.crashPoint,
+        betCents: params.betCents,
+        payoutCents: isLast ? params.payoutCents : Math.floor(params.betCents * mult),
+        state: isLast ? params.state : 'running',
+        flamePulse: (f % 2) * 0.8 + 0.2,
+      }),
+    );
+  }
+  return renderSvgFramesToGif(svgs, 720, 344, 85, -1);
+}
+
+const ALL_SLOT_SYMS = ['777', 'DIA', 'CRN', 'BEL', 'STR', 'CHR'];
+
+function buildSlotsSvg(params: {
+  grid: string[][];
   betCents: number;
   payoutCents: number;
   multiplier: number;
   winLines: number[];
-}): Buffer {
+  lockedCols?: number; // 0..3; 3 = final frame
+  spinTick?: number;
+}): string {
   const width = 900;
   const height = 440;
-  const isWin = params.payoutCents > 0;
-  const accent = isWin ? '#FBBF24' : '#64748B';
+  const lockedCols = params.lockedCols ?? 3;
+  const isFinal = lockedCols >= 3;
+  const isWin = isFinal && params.payoutCents > 0;
+  const accent = !isFinal ? '#38BDF8' : isWin ? '#FBBF24' : '#64748B';
   const symbolColors: Record<string, string> = {
     '777': '#F43F5E',
     DIA: '#38BDF8',
@@ -336,37 +494,94 @@ export function renderSlotsMachineImage(params: {
   };
 
   const cells: string[] = [];
-  for (let r = 0; r < 3; r++) {
-    const lineHit = params.winLines.includes(r);
-    for (let c = 0; c < 3; c++) {
-      const sym = params.grid[r][c];
-      const x = 76 + c * 150;
-      const y = 120 + r * 82;
+  const tick = params.spinTick ?? 0;
+
+  for (let c = 0; c < 3; c++) {
+    const spinning = c >= lockedCols;
+    for (let r = 0; r < 3; r++) {
+      const sym = spinning ? ALL_SLOT_SYMS[(tick * 2 + c * 3 + r) % ALL_SLOT_SYMS.length] : params.grid[r][c];
+      const lineHit = isFinal && params.winLines.includes(r);
+      const x = 68 + c * 154;
+      const y = 118 + r * 84;
+      const cellW = 140;
+      const cellH = 74;
       const col = symbolColors[sym] ?? '#F8FAFC';
+      const iconUri = getSlotIconUri(sym);
+      const blurShift = spinning ? ((tick % 2 === 0 ? -4 : 4)) : 0;
+
+      const art = iconUri
+        ? `<image href="${iconUri}" x="${x + 36}" y="${y + 4 + blurShift}" width="68" height="66" preserveAspectRatio="xMidYMid meet"/>`
+        : `<text x="${x + 70}" y="${y + 47 + blurShift}" text-anchor="middle" fill="${col}" font-size="28" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(sym)}</text>`;
+
+      const motionLines = spinning
+        ? `<line x1="${x + 18}" y1="${y + 10}" x2="${x + 18}" y2="${y + 64}" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="2" stroke-dasharray="6 6"/>
+           <line x1="${x + cellW - 18}" y1="${y + 10}" x2="${x + cellW - 18}" y2="${y + 64}" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="2" stroke-dasharray="6 6"/>`
+        : '';
+
       cells.push(`
-        <rect x="${x}" y="${y}" width="136" height="72" rx="12" fill="${lineHit ? '#1E293B' : '#0B1222'}" stroke="${lineHit ? '#FBBF24' : '#1E293B'}" stroke-width="${lineHit ? 2.5 : 1.5}"/>
-        <text x="${x + 68}" y="${y + 46}" text-anchor="middle" fill="${col}" font-size="28" font-weight="900" font-family="Segoe UI, Arial, sans-serif">${escapeXml(sym)}</text>
+        <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="13" fill="${lineHit ? '#1B253B' : '#0B1222'}" stroke="${lineHit ? '#FBBF24' : spinning ? '#38BDF8' : '#24324B'}" stroke-width="${lineHit ? 2.8 : 1.5}"/>
+        ${art}
+        ${motionLines}
       `);
     }
   }
 
+  // Winning payline laser line across winning rows
+  const paylineLasers = isFinal
+    ? params.winLines
+        .map((r) => {
+          const ly = 118 + r * 84 + 37;
+          return `<line x1="56" y1="${ly}" x2="528" y2="${ly}" stroke="#FBBF24" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round"/>`;
+        })
+        .join('')
+    : '';
+
+  const badge = !isFinal ? 'SPINNING REELS...' : isWin ? `WIN ${params.multiplier}x` : 'NO MATCH';
   const body = `
-    ${headerBar(width, 'NEON SLOTS 3×3', `Wager: ${formatMoney(params.betCents)} • 3 Horizontal Paylines`, isWin ? `WIN ${params.multiplier}x` : 'NO MATCH', accent)}
-    <rect x="54" y="106" width="480" height="270" rx="18" fill="#111A2E" stroke="${accent}" stroke-opacity="0.45" stroke-width="2"/>
+    ${headerBar(width, 'NEON JACKPOT SLOTS', `Wager: ${formatMoney(params.betCents)} • 3 Horizontal Paylines`, badge, accent)}
+    <rect x="48" y="106" width="490" height="274" rx="20" fill="#0B1222" stroke="${accent}" stroke-opacity="0.65" stroke-width="2.2"/>
     ${cells.join('')}
-    <rect x="558" y="106" width="306" height="270" rx="18" fill="#111A2E" stroke="#1E293B"/>
-    <text x="584" y="144" fill="#94A3B8" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">PAYOUT TABLE</text>
-    <text x="584" y="176" fill="#F43F5E" font-size="15" font-weight="700" font-family="Consolas, monospace">777 × 3  →  15.0x</text>
-    <text x="584" y="202" fill="#38BDF8" font-size="15" font-weight="700" font-family="Consolas, monospace">DIA × 3  →  8.0x</text>
-    <text x="584" y="228" fill="#FBBF24" font-size="15" font-weight="700" font-family="Consolas, monospace">CRN × 3  →  5.0x</text>
-    <text x="584" y="254" fill="#A855F7" font-size="15" font-weight="700" font-family="Consolas, monospace">BEL/STR  →  3.0x</text>
-    <text x="584" y="280" fill="#EF4444" font-size="15" font-weight="700" font-family="Consolas, monospace">CHR × 3  →  2.0x</text>
-    <line x1="584" y1="302" x2="836" y2="302" stroke="#1E293B"/>
-    <text x="584" y="330" fill="#94A3B8" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">TOTAL PAYOUT</text>
-    <text x="584" y="358" fill="${isWin ? '#22C55E' : '#94A3B8'}" font-size="24" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
+    ${paylineLasers}
+
+    <rect x="560" y="106" width="304" height="274" rx="20" fill="#0D1528" stroke="#1E293B" stroke-width="1.5"/>
+    <text x="584" y="142" fill="#94A3B8" font-size="12.5" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">PAYOUT TABLE</text>
+    <text x="584" y="174" fill="#F43F5E" font-size="15" font-weight="800" font-family="DejaVu Sans Mono, Consolas, monospace">777 × 3  →  15.0x</text>
+    <text x="584" y="200" fill="#38BDF8" font-size="15" font-weight="800" font-family="DejaVu Sans Mono, Consolas, monospace">DIA × 3  →  8.0x</text>
+    <text x="584" y="226" fill="#FBBF24" font-size="15" font-weight="800" font-family="DejaVu Sans Mono, Consolas, monospace">CRN × 3  →  5.0x</text>
+    <text x="584" y="252" fill="#A855F7" font-size="15" font-weight="800" font-family="DejaVu Sans Mono, Consolas, monospace">BEL/STR  →  3.0x</text>
+    <text x="584" y="278" fill="#EF4444" font-size="15" font-weight="800" font-family="DejaVu Sans Mono, Consolas, monospace">CHR × 3  →  2.0x</text>
+    <line x1="584" y1="300" x2="838" y2="300" stroke="#1E293B"/>
+    <text x="584" y="328" fill="#94A3B8" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isFinal ? 'TOTAL PAYOUT' : 'SPINNING...'}</text>
+    <text x="584" y="358" fill="${isWin ? '#22C55E' : '#F8FAFC'}" font-size="26" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isFinal ? escapeXml(formatMoney(params.payoutCents)) : '???'}</text>
     ${footerBar(width, height, 'Any 2 matching symbols on middle row refunds 0.5x', 'Provably Fair Reels')}
   `;
-  return renderSvgToPng(svgShell(width, height, accent, body));
+  return svgShell(width, height, accent, body);
+}
+
+export function renderSlotsMachineImage(params: {
+  grid: string[][]; // 3 rows x 3 cols
+  betCents: number;
+  payoutCents: number;
+  multiplier: number;
+  winLines: number[];
+}): Buffer {
+  return renderSvgToPng(buildSlotsSvg({ ...params, lockedCols: 3 }));
+}
+
+export function renderSlotsAnimatedGif(params: {
+  grid: string[][];
+  betCents: number;
+  payoutCents: number;
+  multiplier: number;
+  winLines: number[];
+}): Buffer {
+  const frames: string[] = [];
+  // Frames 0..4: all 3 reels spinning; 5..7: col 1 locked; 8..10: col 2 locked; 11..13: final hold
+  for (let i = 0; i < 14; i++) {
+    const lockedCols = i < 5 ? 0 : i < 8 ? 1 : i < 11 ? 2 : 3;
+    frames.push(buildSlotsSvg({ ...params, lockedCols, spinTick: i }));
+  }
+  return renderSvgFramesToGif(frames, 720, 352, 90, -1);
 }
 
 export function renderDiceSliderImage(params: {
