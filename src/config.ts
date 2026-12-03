@@ -213,11 +213,16 @@ function normalizeWebhookBaseUrl(): string {
 }
 
 function resolveDbPath(): string {
-  if (process.env.DB_PATH?.trim()) return process.env.DB_PATH.trim();
-  if (process.env.RAILWAY_VOLUME_MOUNT_PATH?.trim()) {
-    return path.join(process.env.RAILWAY_VOLUME_MOUNT_PATH.trim(), 'casino.sqlite');
+  const volumePath = process.env.RAILWAY_VOLUME_MOUNT_PATH?.trim();
+  const envDbPath = process.env.DB_PATH?.trim();
+  if (volumePath) {
+    // If a Railway Volume is attached, always store SQLite inside it unless DB_PATH already points inside it
+    if (!envDbPath || envDbPath.startsWith('./') || !envDbPath.startsWith(volumePath)) {
+      return path.join(volumePath, 'casino.sqlite');
+    }
+    return envDbPath;
   }
-  return './data/casino.sqlite';
+  return envDbPath || './data/casino.sqlite';
 }
 
 export const config = {

@@ -1,4 +1,15 @@
-import { AttachmentBuilder, EmbedBuilder, SlashCommandBuilder } from 'discord.js';
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ComponentType,
+  EmbedBuilder,
+  ModalBuilder,
+  SlashCommandBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+} from 'discord.js';
 import { formatMoney, parseAmountCents } from '../config.js';
 import {
   renderCoinflipImage,
@@ -6,7 +17,8 @@ import {
   renderKenoBoardImage,
   renderLimboImage,
   renderPlinkoBoardImage,
-  renderRouletteResultImage,
+  renderRouletteTablePadImage,
+  renderRouletteWheelAnimatedGif,
   renderSlotsAnimatedGif,
 } from '../graphics/casinoCards.js';
 import { deriveFloat, deriveFloats, deriveInt, fairShuffle } from '../services/fairness.js';
@@ -267,57 +279,239 @@ export const slotsCommand: CommandModule = {
   },
 };
 
+const VALID_ROULETTE_KEYWORDS = new Set(['red', 'blue', 'black', 'green', 'even', 'odd', 'low', 'high', '1st12', '2nd12', '3rd12']);
+
+function isValidRouletteChoice(choice: string): boolean {
+  if (VALID_ROULETTE_KEYWORDS.has(choice)) return true;
+  const numPick = /^\d+$/.test(choice) ? Number(choice) : NaN;
+  return Number.isInteger(numPick) && numPick >= 0 && numPick <= 36;
+}
+
+async function resolveRouletteSpin(
+  ctx: BotContext,
+  userId: string,
+  username: string,
+  betCents: number,
+  choice: string,
+) {
+  return await ctx.db.withUserLock(userId, async () => {
+    const placed = ctx.db.placeBetAtomic(userId, username, betCents);
+    const number = deriveInt(placed.serverSeed, placed.clientSeed, placed.nonce, 37, 0);
+    const color: 'red' | 'black' | 'green' = number === 0 ? 'green' : RED_NUMBERS.has(number) ? 'red' : 'black';
+    const numPick = /^\d+$/.test(choice) ? Number(choice) : NaN;
+
+    let mult = 0;
+    if (!Number.isNaN(numPick) && number === numPick) mult = 36;
+    else if (choice === 'green' && number === 0) mult = 36;
+    else if (choice === 'red' && color === 'red') mult = 2;
+    else if ((choice === 'blue' || choice === 'black') && color === 'black') mult = 2;
+    else if (choice === 'even' && number !== 0 && number % 2 === 0) mult = 2;
+    else if (choice === 'odd' && number % 2 === 1) mult = 2;
+    else if (choice === 'low' && number >= 1 && number <= 18) mult = 2;
+    else if (choice === 'high' && number >= 19 && number <= 36) mult = 2;
+    else if (choice === '1st12' && number >= 1 && number <= 12) mult = 3;
+    else if (choice === '2nd12' && number >= 13 && number <= 24) mult = 3;
+    else if (choice === '3rd12' && number >= 25 && number <= 36) mult = 3;
+
+    const payoutCents = Math.floor(betCents * mult);
+    const won = payoutCents > 0;
+    const settled = ctx.db.settleBetAtomic({
+      userId,
+      game: 'roulette',
+      betCents,
+      payoutCents,
+      multiplier: mult,
+      outcome: won ? 'win' : 'loss',
+      clientSeed: placed.clientSeed,
+      serverSeed: placed.serverSeed,
+      serverSeedHash: placed.serverSeedHash,
+      nonce: placed.nonce,
+      details: { number, color, choice },
+    });
+
+    const gif = renderRouletteWheelAnimatedGif({ number, color, choice, betCents, payoutCents, won });
+    const colorLabel = color === 'black' ? 'BLUE' : color.toUpperCase();
+    const attachment = new AttachmentBuilder(gif, { name: 'roulette_spin.gif' });
+    const embed = new EmbedBuilder()
+      .setColor(won ? 0x22c55e : 0xf43f5e)
+      .setTitle(`Roulette • ${number} (${colorLabel})`)
+      .setDescription(
+        `${won ? `Hit **${choice.toUpperCase()}** for **${formatMoney(payoutCents)}** (${mult}x)!` : `Ball landed on **${number} (${colorLabel})**.`}\n**Balance:** ${formatMoney(settled.newBalanceCents)} • **Bet ID:** \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
+      )
+      .setImage('attachment://roulette_spin.gif');
+
+    const components = getEndGameComponents(settled.newlyEligibleRanks, {
+      userId,
+      game: 'roulette',
+      betCents,
+      params: { choice },
+    });
+
+    return { embeds: [embed], files: [attachment], components };
+  });
+}
+
 export const rouletteCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('roulette')
-    .setDescription('Spin European Roulette (red, black, green, even, odd, 1st12, 2nd12, 3rd12, or 0–36)')
+    .setDescription('Play Casino Roulette with interactive betting pad & wheel spin (or pass choice directly)')
     .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
     .addStringOption((o) =>
-      o.setName('choice').setDescription('e.g. red, black, green, even, odd, 1st12, 17').setRequired(true),
+      o.setName('choice').setDescription('Optional direct pick: red, blue, green, even, odd, 1st12, 0–36'),
     ),
   async execute(interaction, ctx) {
+    const disabled = checkGameAllowed(ctx, 'roulette');
+    if (disabled) {
+      await interaction.reply({ content: disabled, ephemeral: true });
+      return;
+    }
     const bet = interaction.options.getNumber('bet', true);
-    const choice = interaction.options.getString('choice', true).trim().toLowerCase();
-    const validKeywords = new Set(['red', 'black', 'green', 'even', 'odd', 'low', 'high', '1st12', '2nd12', '3rd12']);
-    const numPick = /^\d+$/.test(choice) ? Number(choice) : NaN;
-    if (!validKeywords.has(choice) && !(Number.isInteger(numPick) && numPick >= 0 && numPick <= 36)) {
-      await interaction.reply({
-        content: 'Invalid choice. Use `red`, `black`, `green`, `even`, `odd`, `low`, `high`, `1st12`, `2nd12`, `3rd12`, or `0`–`36`.',
-        ephemeral: true,
-      });
+    const betCents = parseAmountCents(bet);
+    const betErr = validateBetInput(betCents);
+    if (betErr || !betCents) {
+      await interaction.reply({ content: betErr ?? 'Invalid bet.', ephemeral: true });
       return;
     }
 
-    await runSimpleGame(interaction, ctx, 'roulette', bet, (betCents, seeds) => {
-      const number = deriveInt(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 37, 0);
-      const color: 'red' | 'black' | 'green' = number === 0 ? 'green' : RED_NUMBERS.has(number) ? 'red' : 'black';
+    const directChoice = interaction.options.getString('choice')?.trim().toLowerCase() ?? null;
+    if (directChoice) {
+      if (!isValidRouletteChoice(directChoice)) {
+        await interaction.reply({
+          content: 'Invalid choice. Use `red`, `blue`, `black`, `green`, `even`, `odd`, `low`, `high`, `1st12`, `2nd12`, `3rd12`, or `0`–`36`.',
+          ephemeral: true,
+        });
+        return;
+      }
+      try {
+        const res = await resolveRouletteSpin(ctx, interaction.user.id, interaction.user.username, betCents, directChoice);
+        await interaction.reply(res);
+      } catch (err) {
+        await interaction.reply({ content: err instanceof Error ? err.message : 'Bet failed.', ephemeral: true });
+      }
+      return;
+    }
 
-      let mult = 0;
-      if (!Number.isNaN(numPick) && number === numPick) mult = 36;
-      else if (choice === 'green' && number === 0) mult = 36;
-      else if (choice === 'red' && color === 'red') mult = 2;
-      else if (choice === 'black' && color === 'black') mult = 2;
-      else if (choice === 'even' && number !== 0 && number % 2 === 0) mult = 2;
-      else if (choice === 'odd' && number % 2 === 1) mult = 2;
-      else if (choice === 'low' && number >= 1 && number <= 18) mult = 2;
-      else if (choice === 'high' && number >= 19 && number <= 36) mult = 2;
-      else if (choice === '1st12' && number >= 1 && number <= 12) mult = 3;
-      else if (choice === '2nd12' && number >= 13 && number <= 24) mult = 3;
-      else if (choice === '3rd12' && number >= 25 && number <= 36) mult = 3;
+    const u = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
+    if (u.balance_cents < betCents) {
+      await interaction.reply({ content: `Insufficient balance. Available: **${formatMoney(u.balance_cents)}**.`, ephemeral: true });
+      return;
+    }
 
-      const payoutCents = Math.floor(betCents * mult);
-      const won = payoutCents > 0;
-      return {
-        payoutCents,
-        multiplier: mult,
-        outcome: won ? 'win' : 'loss',
-        png: renderRouletteResultImage({ number, color, choice, betCents, payoutCents, won }),
-        title: `Roulette • ${number} (${color.toUpperCase()})`,
-        description: won ? `Hit **${choice.toUpperCase()}** for **${formatMoney(payoutCents)}** (${mult}x)!` : `Ball landed on **${number} ${color}**.`,
-        color: won ? 0x22c55e : 0xf43f5e,
-        details: { number, color, choice },
-        replayParams: { choice },
-      };
+    let selectedChoice: string | null = null;
+
+    const buildPadPayload = (choice: string | null) => {
+      const png = renderRouletteTablePadImage({ betCents, selectedChoice: choice });
+      const attachment = new AttachmentBuilder(png, { name: 'roulette_pad.png' });
+      const embed = new EmbedBuilder()
+        .setColor(choice ? 0xfbbf24 : 0xa855f7)
+        .setTitle('HOKAS BET • Roulette Betting Pad')
+        .setDescription(
+          `Wager: **${formatMoney(betCents)}** • Selected: **${choice ? choice.toUpperCase() : 'None yet'}**\nPick your bet option below, then click the **Red Start** button!`,
+        )
+        .setImage('attachment://roulette_pad.png');
+
+      const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId('rl_pick:red').setLabel('Red (2x)').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('rl_pick:blue').setLabel('Blue (2x)').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('rl_pick:green').setLabel('Green 0 (36x)').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId('rl_pick:even').setLabel('Even (2x)').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('rl_pick:odd').setLabel('Odd (2x)').setStyle(ButtonStyle.Secondary),
+      );
+      const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId('rl_pick:low').setLabel('1-18 (2x)').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('rl_pick:high').setLabel('19-36 (2x)').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('rl_pick:1st12').setLabel('1st 12 (3x)').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('rl_pick:2nd12').setLabel('2nd 12 (3x)').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('rl_pick:3rd12').setLabel('3rd 12 (3x)').setStyle(ButtonStyle.Secondary),
+      );
+      const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId('rl_number').setLabel('Pick Exact Number (0-36)').setStyle(ButtonStyle.Primary),
+      );
+      const row4 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId('rl_start')
+          .setLabel('Start')
+          .setStyle(ButtonStyle.Danger)
+          .setDisabled(!choice),
+        new ButtonBuilder().setCustomId('rl_cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+      );
+
+      return { embeds: [embed], files: [attachment], components: [row1, row2, row3, row4] };
+    };
+
+    const msg = await interaction.reply({ ...buildPadPayload(null), fetchReply: true });
+    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
+
+    collector.on('collect', async (btn) => {
+      if (btn.user.id !== interaction.user.id) {
+        await btn.reply({ content: 'Start your own Roulette table with `.rl <bet>` or `/roulette`.', ephemeral: true });
+        return;
+      }
+
+      if (btn.customId === 'rl_cancel') {
+        collector.stop('cancelled');
+        await btn.update({ content: 'Roulette round cancelled (no chips deducted).', embeds: [], files: [], components: [] });
+        return;
+      }
+
+      if (btn.customId === 'rl_number') {
+        const modalId = `rl_num_modal_${btn.id}`;
+        const modal = new ModalBuilder().setCustomId(modalId).setTitle('Pick Roulette Number (0–36)');
+        const numInput = new TextInputBuilder()
+          .setCustomId('pocket_num')
+          .setLabel('Enter a number from 0 to 36 (Pays 36x)')
+          .setPlaceholder('17')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true);
+        modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(numInput));
+        await btn.showModal(modal);
+
+        try {
+          const submit = await btn.awaitModalSubmit({
+            time: 45_000,
+            filter: (m) => m.customId === modalId && m.user.id === interaction.user.id,
+          });
+          const rawNum = submit.fields.getTextInputValue('pocket_num').trim();
+          const parsed = /^\d+$/.test(rawNum) ? Number(rawNum) : NaN;
+          if (!Number.isInteger(parsed) || parsed < 0 || parsed > 36) {
+            await submit.reply({ content: 'Enter an integer from `0` to `36`.', ephemeral: true });
+            return;
+          }
+          selectedChoice = String(parsed);
+          await submit.deferUpdate();
+          await msg.edit(buildPadPayload(selectedChoice));
+        } catch {
+          // Modal timed out
+        }
+        return;
+      }
+
+      if (btn.customId.startsWith('rl_pick:')) {
+        selectedChoice = btn.customId.split(':')[1];
+        await btn.update(buildPadPayload(selectedChoice));
+        return;
+      }
+
+      if (btn.customId === 'rl_start') {
+        if (!selectedChoice) {
+          await btn.reply({ content: 'Select a bet option first!', ephemeral: true });
+          return;
+        }
+        collector.stop('started');
+        await btn.deferUpdate();
+        try {
+          const res = await resolveRouletteSpin(ctx, interaction.user.id, interaction.user.username, betCents, selectedChoice);
+          await msg.edit(res);
+        } catch (err) {
+          await msg.edit({ content: err instanceof Error ? err.message : 'Bet failed.', embeds: [], files: [], components: [] });
+        }
+      }
+    });
+
+    collector.on('end', async (_, reason) => {
+      if (reason === 'time') {
+        await msg.edit({ components: [] }).catch(() => {});
+      }
     });
   },
 };

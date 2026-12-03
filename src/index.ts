@@ -15,7 +15,8 @@ async function main(): Promise<void> {
     throw new Error('Missing DISCORD_TOKEN in .env. Copy .env.example to .env and fill in your bot token.');
   }
 
-  console.log(`[DB] SQLite path: ${config.dbPath} (Railway Volume: ${process.env.RAILWAY_VOLUME_MOUNT_PATH || 'not mounted'})`);
+  const vol = process.env.RAILWAY_VOLUME_MOUNT_PATH?.trim();
+  console.log(`[DB] SQLite path: ${config.dbPath} (Railway Volume: ${vol || 'NOT MOUNTED - data is ephemeral without a Volume!'})`);
   const db = new CasinoDatabase(config.dbPath);
   const apirone = new ApironeService();
   const client = new Client({

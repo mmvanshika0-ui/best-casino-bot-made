@@ -20,6 +20,8 @@ import {
   renderProfileCardImage,
   renderRankProgressImage,
   renderRouletteResultImage,
+  renderRouletteTablePadImage,
+  renderRouletteWheelAnimatedGif,
   renderSlotsAnimatedGif,
   renderSlotsMachineImage,
   renderTowersImage,
@@ -256,6 +258,18 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
   assert.equal(slotsGif.subarray(0, 6).toString('ascii'), 'GIF89a');
 
   assertValidPng(renderBalanceCardImage({ username: 'xrowdevs', balanceCents: 100_00 }), 'balance');
+  assertValidPng(renderRouletteTablePadImage({ betCents: 25_00, selectedChoice: 'red' }), 'roulette_pad');
+
+  const rouletteGif = renderRouletteWheelAnimatedGif({
+    number: 17,
+    color: 'black',
+    choice: 'blue',
+    betCents: 25_00,
+    payoutCents: 50_00,
+    won: true,
+  });
+  assert.ok(rouletteGif.length > 10_000, `rouletteGif too small (${rouletteGif.length})`);
+  assert.equal(rouletteGif.subarray(0, 6).toString('ascii'), 'GIF89a');
 
   const bjGif = renderBlackjackAnimatedDealGif({
     playerCards: [

@@ -793,6 +793,232 @@ export function renderCoinflipImage(params: {
   return renderSvgToPng(svgShell(width, height, accent, body));
 }
 
+const ROULETTE_RED = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+const EURO_WHEEL_ORDER = [
+  0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7,
+  28, 12, 35, 3, 26,
+];
+
+function isNumberCoveredByChoice(n: number, choice: string | null): boolean {
+  if (!choice) return false;
+  const c = choice.toLowerCase();
+  if (/^\d+$/.test(c)) return Number(c) === n;
+  if (c === 'green') return n === 0;
+  if (n === 0) return false;
+  if (c === 'red') return ROULETTE_RED.has(n);
+  if (c === 'blue' || c === 'black') return !ROULETTE_RED.has(n);
+  if (c === 'even') return n % 2 === 0;
+  if (c === 'odd') return n % 2 === 1;
+  if (c === 'low') return n >= 1 && n <= 18;
+  if (c === 'high') return n >= 19 && n <= 36;
+  if (c === '1st12') return n >= 1 && n <= 12;
+  if (c === '2nd12') return n >= 13 && n <= 24;
+  if (c === '3rd12') return n >= 25 && n <= 36;
+  return false;
+}
+
+export function renderRouletteTablePadImage(params: {
+  betCents: number;
+  selectedChoice: string | null;
+}): Buffer {
+  const width = 960;
+  const height = 456;
+  const sel = params.selectedChoice?.toLowerCase() ?? null;
+  const accent = sel ? '#FBBF24' : '#A855F7';
+
+  const startX = 112;
+  const startY = 116;
+  const cellW = 64;
+  const cellH = 56;
+  const gap = 4;
+
+  // Green 0 tall pad
+  const zeroHit = isNumberCoveredByChoice(0, sel);
+  const zeroSvg = `
+    <rect x="44" y="${startY}" width="60" height="${cellH * 3 + gap * 2}" rx="12" fill="${zeroHit ? '#16A34A' : '#15803D'}" stroke="${zeroHit ? '#FBBF24' : '#4ADE80'}" stroke-width="${zeroHit ? 3.2 : 1.6}"/>
+    <text x="74" y="${startY + 95}" text-anchor="middle" fill="#FAF5FF" font-size="28" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">0</text>
+    ${zeroHit ? `<circle cx="74" cy="${startY + 132}" r="11" fill="#FBBF24" stroke="#78350F" stroke-width="2"/>` : ''}
+  `;
+
+  // 1..36 grid (12 columns x 3 rows)
+  const numCells: string[] = [];
+  for (let col = 0; col < 12; col++) {
+    for (let row = 0; row < 3; row++) {
+      const n = col * 3 + (3 - row);
+      const x = startX + col * (cellW + gap);
+      const y = startY + row * (cellH + gap);
+      const isRed = ROULETTE_RED.has(n);
+      const covered = isNumberCoveredByChoice(n, sel);
+      const fill = isRed ? (covered ? '#EF4444' : '#991B1B') : covered ? '#2563EB' : '#1E3A8A';
+      numCells.push(`
+        <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="9" fill="${fill}" fill-opacity="${sel && !covered ? '0.45' : '1'}" stroke="${covered ? '#FBBF24' : '#475569'}" stroke-width="${covered ? 2.8 : 1.2}"/>
+        <text x="${x + cellW / 2}" y="${y + 36}" text-anchor="middle" fill="#FAF5FF" font-size="21" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${n}</text>
+      `);
+    }
+  }
+
+  // Dozens row
+  const dozenW = (cellW * 12 + gap * 11 - gap * 2) / 3;
+  const dozenY = startY + cellH * 3 + gap * 3 + 6;
+  const dozens = [
+    { id: '1st12', label: '1st 12 (3x)' },
+    { id: '2nd12', label: '2nd 12 (3x)' },
+    { id: '3rd12', label: '3rd 12 (3x)' },
+  ]
+    .map((d, i) => {
+      const x = startX + i * (dozenW + gap);
+      const active = sel === d.id;
+      return `
+        <rect x="${x}" y="${dozenY}" width="${dozenW}" height="46" rx="10" fill="${active ? '#4C1D95' : '#150826'}" stroke="${active ? '#FBBF24' : '#6B21A8'}" stroke-width="${active ? 3 : 1.5}"/>
+        <text x="${x + dozenW / 2}" y="${dozenY + 29}" text-anchor="middle" fill="${active ? '#FBBF24' : '#FAF5FF'}" font-size="16" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${d.label}</text>
+      `;
+    })
+    .join('');
+
+  // Even-money row
+  const outsideW = (cellW * 12 + gap * 11 - gap * 5) / 6;
+  const outsideY = dozenY + 54;
+  const outsidePads = [
+    { id: 'low', label: '1–18', bg: '#150826' },
+    { id: 'even', label: 'EVEN', bg: '#150826' },
+    { id: 'red', label: 'RED', bg: '#991B1B' },
+    { id: 'blue', label: 'BLUE', bg: '#1E3A8A' },
+    { id: 'odd', label: 'ODD', bg: '#150826' },
+    { id: 'high', label: '19–36', bg: '#150826' },
+  ]
+    .map((p, i) => {
+      const x = startX + i * (outsideW + gap);
+      const active = sel === p.id || (p.id === 'blue' && sel === 'black');
+      return `
+        <rect x="${x}" y="${outsideY}" width="${outsideW}" height="48" rx="10" fill="${p.bg}" stroke="${active ? '#FBBF24' : '#6B21A8'}" stroke-width="${active ? 3 : 1.5}"/>
+        <text x="${x + outsideW / 2}" y="${outsideY + 30}" text-anchor="middle" fill="${active ? '#FBBF24' : '#FAF5FF'}" font-size="16" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${p.label}</text>
+      `;
+    })
+    .join('');
+
+  const statusBadge = sel ? `PICKED: ${sel.toUpperCase()}` : 'CHOOSE YOUR BET';
+  const body = `
+    ${headerBar(width, 'HOKAS BET • ROULETTE CASINO PAD', `Wager: ${formatMoney(params.betCents)} • Select Red, Blue, Odd, Even, Dozens or Exact Number`, statusBadge, accent)}
+    ${zeroSvg}
+    ${numCells.join('')}
+    ${dozens}
+    ${outsidePads}
+    ${footerBar(width, height, sel ? `Selected: ${sel.toUpperCase()} — Click the RED Start button below to spin!` : 'Click a button below to choose your bet, then press Start', 'European 0–36')}
+  `;
+  return renderSvgToPng(svgShell(width, height, accent, body));
+}
+
+function buildRouletteWheelSvg(params: {
+  number: number;
+  color: 'red' | 'black' | 'green';
+  choice: string;
+  betCents: number;
+  payoutCents: number;
+  won: boolean;
+  wheelAngleDeg: number;
+  ballAngleDeg: number;
+  ballRadius: number;
+  spinning: boolean;
+  previewNum: number;
+}): string {
+  const width = 900;
+  const height = 400;
+  const cx = 196;
+  const cy = 224;
+  const accent = params.spinning ? '#A855F7' : params.won ? '#22C55E' : '#F43F5E';
+  const displayColor = params.color === 'black' ? 'BLUE' : params.color.toUpperCase();
+  const pocketHex = params.color === 'red' ? '#DC2626' : params.color === 'green' ? '#16A34A' : '#1D4ED8';
+
+  const segs: string[] = [];
+  const total = EURO_WHEEL_ORDER.length;
+  for (let i = 0; i < total; i++) {
+    const n = EURO_WHEEL_ORDER[i];
+    const a1 = ((i / total) * 360 + params.wheelAngleDeg) * (Math.PI / 180);
+    const a2 = (((i + 1) / total) * 360 + params.wheelAngleDeg) * (Math.PI / 180);
+    const rOut = 118;
+    const rIn = 74;
+    const x1 = cx + Math.cos(a1) * rOut;
+    const y1 = cy + Math.sin(a1) * rOut;
+    const x2 = cx + Math.cos(a2) * rOut;
+    const y2 = cy + Math.sin(a2) * rOut;
+    const x3 = cx + Math.cos(a2) * rIn;
+    const y3 = cy + Math.sin(a2) * rIn;
+    const x4 = cx + Math.cos(a1) * rIn;
+    const y4 = cy + Math.sin(a1) * rIn;
+    const segFill = n === 0 ? '#16A34A' : ROULETTE_RED.has(n) ? '#DC2626' : '#1E3A8A';
+    const isWinPocket = !params.spinning && n === params.number;
+    segs.push(
+      `<path d="M ${x1} ${y1} A ${rOut} ${rOut} 0 0 1 ${x2} ${y2} L ${x3} ${y3} A ${rIn} ${rIn} 0 0 0 ${x4} ${y4} Z" fill="${segFill}" stroke="${isWinPocket ? '#FBBF24' : '#090314'}" stroke-width="${isWinPocket ? 2.8 : 1.2}"/>`,
+    );
+  }
+
+  const ballRad = (params.ballAngleDeg * Math.PI) / 180;
+  const bx = cx + Math.cos(ballRad) * params.ballRadius;
+  const by = cy + Math.sin(ballRad) * params.ballRadius;
+
+  const badge = params.spinning ? 'WHEEL SPINNING...' : params.won ? `WIN +${formatMoney(params.payoutCents)}` : 'NO HIT';
+  const centerNum = params.spinning ? params.previewNum : params.number;
+  const centerFill = params.spinning ? '#2E1065' : pocketHex;
+
+  const body = `
+    ${headerBar(width, 'HOKAS BET • ROULETTE WHEEL', `Your Bet: ${params.choice.toUpperCase()} • Wager: ${formatMoney(params.betCents)}`, badge, accent)}
+    <circle cx="${cx}" cy="${cy}" r="134" fill="#130626" stroke="#FBBF24" stroke-opacity="0.7" stroke-width="5"/>
+    <circle cx="${cx}" cy="${cy}" r="123" fill="none" stroke="#A855F7" stroke-opacity="0.5" stroke-width="2"/>
+    ${segs.join('')}
+    <circle cx="${cx}" cy="${cy}" r="66" fill="${centerFill}" stroke="#FBBF24" stroke-width="3.2"/>
+    <text x="${cx}" y="${cy + 15}" text-anchor="middle" fill="#FAF5FF" font-size="44" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${centerNum}</text>
+    <!-- Ivory Roulette Ball -->
+    <circle cx="${bx}" cy="${by}" r="8.5" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+
+    <rect x="364" y="120" width="498" height="214" rx="18" fill="#100622" stroke="#2E1065" stroke-width="1.8"/>
+    <text x="394" y="162" fill="#C4B5FD" font-size="13" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.spinning ? 'SPIN STATUS' : 'WINNING POCKET'}</text>
+    <text x="394" y="204" fill="#FAF5FF" font-size="32" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.spinning ? 'BALL ROLLING...' : `${params.number} (${displayColor})`}</text>
+    <text x="394" y="248" fill="#C4B5FD" font-size="13" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">YOUR PICK: <tspan fill="#FBBF24">${escapeXml(params.choice.toUpperCase())}</tspan></text>
+    <text x="640" y="162" fill="#C4B5FD" font-size="13" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">PAYOUT</text>
+    <text x="640" y="204" fill="${accent}" font-size="32" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.spinning ? '???' : escapeXml(formatMoney(params.payoutCents))}</text>
+    <text x="394" y="294" fill="#9CA3AF" font-size="12.5" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">Red / Blue / Even / Odd / Low / High pay 2x • Dozens 3x • Straight 36x</text>
+    ${footerBar(width, height, 'Single-Zero European Wheel (0–36)', 'Provably Fair Spin')}
+  `;
+  return svgShell(width, height, accent, body);
+}
+
+export function renderRouletteWheelAnimatedGif(params: {
+  number: number;
+  color: 'red' | 'black' | 'green';
+  choice: string;
+  betCents: number;
+  payoutCents: number;
+  won: boolean;
+}): Buffer {
+  const pocketIdx = Math.max(0, EURO_WHEEL_ORDER.indexOf(params.number));
+  const total = EURO_WHEEL_ORDER.length;
+  const finalPocketAngle = ((pocketIdx + 0.5) / total) * 360;
+  const frameCount = 14;
+  const svgs: string[] = [];
+
+  for (let f = 0; f < frameCount; f++) {
+    const isFinal = f >= frameCount - 3;
+    const t = Math.min(1, f / (frameCount - 3));
+    const wheelAngleDeg = t * 360;
+    const targetBallAngle = finalPocketAngle + wheelAngleDeg;
+    const ballAngleDeg = isFinal ? targetBallAngle : targetBallAngle - (1 - t) * 540;
+    const ballRadius = isFinal ? 96 : Math.round(124 - t * 28);
+    const previewNum = EURO_WHEEL_ORDER[(pocketIdx + f * 5) % total];
+
+    svgs.push(
+      buildRouletteWheelSvg({
+        ...params,
+        wheelAngleDeg,
+        ballAngleDeg,
+        ballRadius,
+        spinning: !isFinal,
+        previewNum,
+      }),
+    );
+  }
+  return renderSvgFramesToGif(svgs, 720, 320, 95, -1);
+}
+
 export function renderRouletteResultImage(params: {
   number: number;
   color: 'red' | 'black' | 'green';
@@ -801,46 +1027,18 @@ export function renderRouletteResultImage(params: {
   payoutCents: number;
   won: boolean;
 }): Buffer {
-  const width = 900;
-  const height = 370;
-  const pocketHex = params.color === 'red' ? '#EF4444' : params.color === 'green' ? '#22C55E' : '#1E293B';
-  const accent = params.won ? '#22C55E' : '#F43F5E';
-
-  // Wheel ring segments around center
-  const segs: string[] = [];
-  const totalSegs = 18;
-  for (let i = 0; i < totalSegs; i++) {
-    const a1 = (i / totalSegs) * Math.PI * 2;
-    const a2 = ((i + 1) / totalSegs) * Math.PI * 2;
-    const rOuter = 94;
-    const rInner = 64;
-    const x1 = 164 + Math.cos(a1) * rOuter;
-    const y1 = 214 + Math.sin(a1) * rOuter;
-    const x2 = 164 + Math.cos(a2) * rOuter;
-    const y2 = 214 + Math.sin(a2) * rOuter;
-    const x3 = 164 + Math.cos(a2) * rInner;
-    const y3 = 214 + Math.sin(a2) * rInner;
-    const x4 = 164 + Math.cos(a1) * rInner;
-    const y4 = 214 + Math.sin(a1) * rInner;
-    const segFill = i === 0 ? '#22C55E' : i % 2 === 0 ? '#EF4444' : '#0F172A';
-    segs.push(`<path d="M ${x1} ${y1} A ${rOuter} ${rOuter} 0 0 1 ${x2} ${y2} L ${x3} ${y3} A ${rInner} ${rInner} 0 0 0 ${x4} ${y4} Z" fill="${segFill}" stroke="#334155" stroke-width="1"/>`);
-  }
-
-  const body = `
-    ${headerBar(width, 'EUROPEAN ROULETTE', `Your Bet: ${params.choice.toUpperCase()} • Wager: ${formatMoney(params.betCents)}`, params.won ? `WIN +${formatMoney(params.payoutCents)}` : 'NO HIT', accent)}
-    ${segs.join('')}
-    <circle cx="164" cy="214" r="54" fill="${pocketHex}" stroke="#FBBF24" stroke-width="3"/>
-    <text x="164" y="229" text-anchor="middle" fill="#F8FAFC" font-size="42" font-weight="900" font-family="Segoe UI, Arial, sans-serif">${params.number}</text>
-
-    <rect x="304" y="128" width="556" height="172" rx="16" fill="#111A2E" stroke="#1E293B"/>
-    <text x="334" y="170" fill="#94A3B8" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">WINNING POCKET</text>
-    <text x="334" y="206" fill="#F8FAFC" font-size="28" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${params.number} (${params.color.toUpperCase()})</text>
-    <text x="610" y="170" fill="#94A3B8" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">PAYOUT</text>
-    <text x="610" y="206" fill="${accent}" font-size="28" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
-    <text x="334" y="262" fill="#64748B" font-size="13" font-family="Segoe UI, Arial, sans-serif">Red/Black/Even/Odd/1-18/19-36 pay 2x • Dozens pay 3x • Straight number pays 36x</text>
-    ${footerBar(width, height, 'Single-Zero European Wheel (0–36)', 'Provably Fair Spin')}
-  `;
-  return renderSvgToPng(svgShell(width, height, accent, body));
+  const pocketIdx = Math.max(0, EURO_WHEEL_ORDER.indexOf(params.number));
+  const pocketAngle = ((pocketIdx + 0.5) / EURO_WHEEL_ORDER.length) * 360;
+  return renderSvgToPng(
+    buildRouletteWheelSvg({
+      ...params,
+      wheelAngleDeg: 0,
+      ballAngleDeg: pocketAngle,
+      ballRadius: 96,
+      spinning: false,
+      previewNum: params.number,
+    }),
+  );
 }
 
 export function renderPlinkoBoardImage(params: {
