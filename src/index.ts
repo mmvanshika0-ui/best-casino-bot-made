@@ -1,0 +1,79 @@
+import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { allCommands } from './commandRegistry.js';
+import { handleRankClaimButton } from './commands/rankHelper.js';
+import { config, formatMoney } from './config.js';
+import { CasinoDatabase } from './db/database.js';
+import { deploySlashCommands } from './deploy-commands.js';
+import { ApironeService } from './services/apirone.js';
+import { startWebhookServer } from './services/webhookServer.js';
+import type { BotContext, CommandModule } from './types.js';
+
+async function main(): Promise<void> {
+  if (!config.discordToken) {
+    throw new Error('Missing DISCORD_TOKEN in .env. Copy .env.example to .env and fill in your bot token.');
+  }
+
+  const db = new CasinoDatabase(config.dbPath);
+  const apirone = new ApironeService();
+  const client = new Client({
+    intents: [GatewayIntentBits.Guilds],
+  });
+
+  const commandMap = new Map<string, CommandModule>(allCommands.map((c) => [c.data.name, c]));
+  const ctx: BotContext = { db, apirone, client };
+
+  startWebhookServer(db, apirone, async (userId, amountCents, coin, invoiceId) => {
+    try {
+      const user = await client.users.fetch(userId);
+      await user.send(
+        `Your **${coin.toUpperCase()}** deposit (\`${invoiceId}\`) of **${formatMoney(amountCents)}** has been confirmed and credited to your casino balance!`,
+      );
+    } catch {
+      // Ignore DM disabled
+    }
+  });
+
+  client.once(Events.ClientReady, async (readyClient) => {
+    console.log(`[Discord] Logged in as ${readyClient.user.tag} (${commandMap.size} commands loaded)`);
+    console.log(`[Apirone] Mode: ${config.apironeSandbox ? 'SANDBOX' : 'LIVE'} | Webhook URL: ${config.publicWebhookBaseUrl}`);
+    if (config.autoDeployCommands && config.discordClientId) {
+      try {
+        await deploySlashCommands();
+      } catch (err) {
+        console.error('[Discord] Auto command deploy failed:', err);
+      }
+    }
+  });
+
+  client.on(Events.InteractionCreate, async (interaction) => {
+    try {
+      if (interaction.isChatInputCommand()) {
+        const cmd = commandMap.get(interaction.commandName);
+        if (!cmd) return;
+        await cmd.execute(interaction, ctx);
+        return;
+      }
+
+      if (interaction.isButton() && interaction.customId.startsWith('claim_rank:')) {
+        await handleRankClaimButton(interaction, ctx);
+      }
+    } catch (err) {
+      console.error('[Interaction Error]', err);
+      const msg = err instanceof Error ? err.message : 'An unexpected error occurred.';
+      if (interaction.isRepliable()) {
+        if (interaction.deferred || interaction.replied) {
+          await interaction.followUp({ content: `Error: ${msg}`, ephemeral: true }).catch(() => {});
+        } else {
+          await interaction.reply({ content: `Error: ${msg}`, ephemeral: true }).catch(() => {});
+        }
+      }
+    }
+  });
+
+  await client.login(config.discordToken);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

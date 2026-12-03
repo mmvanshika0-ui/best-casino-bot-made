@@ -1,0 +1,436 @@
+import { AttachmentBuilder, EmbedBuilder, SlashCommandBuilder } from 'discord.js';
+import { formatMoney, parseAmountCents } from '../config.js';
+import {
+  renderCoinflipImage,
+  renderDiceSliderImage,
+  renderKenoBoardImage,
+  renderLimboImage,
+  renderPlinkoBoardImage,
+  renderRouletteResultImage,
+  renderSlotsMachineImage,
+} from '../graphics/casinoCards.js';
+import { deriveFloat, deriveFloats, deriveInt, fairShuffle } from '../services/fairness.js';
+import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
+import { checkGameAllowed, formatRankUnlockNotice, getRankClaimComponents } from './gameHelpers.js';
+
+const RED_NUMBERS = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+
+const PLINKO_TABLES: Record<string, Record<number, number[]>> = {
+  low: {
+    8: [5.6, 2.1, 1.1, 1, 0.5, 1, 1.1, 2.1, 5.6],
+    12: [10, 3, 1.6, 1.4, 1.1, 1, 0.5, 1, 1.1, 1.4, 1.6, 3, 10],
+  },
+  medium: {
+    8: [13, 3, 1.3, 0.7, 0.4, 0.7, 1.3, 3, 13],
+    12: [33, 11, 4, 2, 1.1, 0.6, 0.3, 0.6, 1.1, 2, 4, 11, 33],
+  },
+  high: {
+    8: [29, 4, 1.5, 0.3, 0.2, 0.3, 1.5, 4, 29],
+    12: [170, 24, 8.1, 2, 0.7, 0.2, 0.2, 0.2, 0.7, 2, 8.1, 24, 170],
+  },
+};
+
+const SLOT_SYMBOLS = [
+  { sym: 'CHR', weight: 32, mult3: 2 },
+  { sym: 'STR', weight: 22, mult3: 3 },
+  { sym: 'BEL', weight: 18, mult3: 3 },
+  { sym: 'CRN', weight: 13, mult3: 5 },
+  { sym: 'DIA', weight: 9, mult3: 8 },
+  { sym: '777', weight: 6, mult3: 15 },
+];
+
+function pickSlotSymbol(f: number): string {
+  const total = SLOT_SYMBOLS.reduce((s, x) => s + x.weight, 0);
+  let r = f * total;
+  for (const item of SLOT_SYMBOLS) {
+    r -= item.weight;
+    if (r <= 0) return item.sym;
+  }
+  return 'CHR';
+}
+
+const KENO_PAYOUTS: Record<number, Record<number, number>> = {
+  1: { 1: 3.6 },
+  2: { 2: 12 },
+  3: { 2: 2.5, 3: 42 },
+  4: { 2: 1.5, 3: 8, 4: 110 },
+  5: { 2: 1, 3: 4, 4: 22, 5: 350 },
+  6: { 3: 2.5, 4: 10, 5: 75, 6: 600 },
+  7: { 3: 1.5, 4: 6, 5: 35, 6: 220, 7: 1000 },
+  8: { 3: 1, 4: 4, 5: 18, 6: 100, 7: 450, 8: 1500 },
+};
+
+async function runSimpleGame(
+  interaction: Parameters<CommandModule['execute']>[0],
+  ctx: BotContext,
+  game: string,
+  betUsd: number,
+  compute: (
+    betCents: number,
+    seeds: { serverSeed: string; clientSeed: string; nonce: number },
+  ) => {
+    payoutCents: number;
+    multiplier: number;
+    outcome: 'win' | 'loss' | 'push';
+    png: Buffer;
+    title: string;
+    description: string;
+    color: number;
+    details?: unknown;
+  },
+): Promise<void> {
+  const disabled = checkGameAllowed(ctx, game);
+  if (disabled) {
+    await interaction.reply({ content: disabled, ephemeral: true });
+    return;
+  }
+  const betCents = parseAmountCents(betUsd);
+  const betErr = validateBetInput(betCents);
+  if (betErr || !betCents) {
+    await interaction.reply({ content: betErr ?? 'Invalid bet.', ephemeral: true });
+    return;
+  }
+
+  await ctx.db.withUserLock(interaction.user.id, async () => {
+    let placed;
+    try {
+      placed = ctx.db.placeBetAtomic(interaction.user.id, interaction.user.username, betCents);
+    } catch (err) {
+      await interaction.reply({ content: err instanceof Error ? err.message : 'Bet failed.', ephemeral: true });
+      return;
+    }
+
+    const res = compute(betCents, placed);
+    const settled = ctx.db.settleBetAtomic({
+      userId: interaction.user.id,
+      game,
+      betCents,
+      payoutCents: res.payoutCents,
+      multiplier: res.multiplier,
+      outcome: res.outcome,
+      clientSeed: placed.clientSeed,
+      serverSeed: placed.serverSeed,
+      serverSeedHash: placed.serverSeedHash,
+      nonce: placed.nonce,
+      details: res.details,
+    });
+
+    const attachment = new AttachmentBuilder(res.png, { name: `${game}.png` });
+    const embed = new EmbedBuilder()
+      .setColor(res.color)
+      .setTitle(res.title)
+      .setDescription(
+        `${res.description}\n**Balance:** ${formatMoney(settled.newBalanceCents)} • **Bet ID:** \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
+      )
+      .setImage(`attachment://${game}.png`);
+
+    await interaction.reply({
+      embeds: [embed],
+      files: [attachment],
+      components: getRankClaimComponents(settled.newlyEligibleRanks, interaction.user.id),
+    });
+  });
+}
+
+export const coinflipCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('coinflip')
+    .setDescription('Flip a provably fair coin (1.96x payout)')
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addStringOption((o) =>
+      o
+        .setName('side')
+        .setDescription('Heads or Tails')
+        .setRequired(true)
+        .addChoices({ name: 'Heads', value: 'heads' }, { name: 'Tails', value: 'tails' }),
+    ),
+  async execute(interaction, ctx) {
+    const bet = interaction.options.getNumber('bet', true);
+    const choice = interaction.options.getString('side', true) as 'heads' | 'tails';
+    await runSimpleGame(interaction, ctx, 'coinflip', bet, (betCents, seeds) => {
+      const f = deriveFloat(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 0);
+      const result: 'heads' | 'tails' = f < 0.5 ? 'heads' : 'tails';
+      const won = result === choice;
+      const multiplier = won ? 1.96 : 0;
+      const payoutCents = won ? Math.floor(betCents * multiplier) : 0;
+      return {
+        payoutCents,
+        multiplier,
+        outcome: won ? 'win' : 'loss',
+        png: renderCoinflipImage({ choice, result, betCents, payoutCents, won }),
+        title: `Coinflip • ${result.toUpperCase()}`,
+        description: won ? `You won **${formatMoney(payoutCents)}**!` : `Landed on **${result.toUpperCase()}**. Better luck next flip!`,
+        color: won ? 0x22c55e : 0xf43f5e,
+        details: { choice, result },
+      };
+    });
+  },
+};
+
+export const diceCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('dice')
+    .setDescription('Roll 0.00–100.00 over or under a target')
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addStringOption((o) =>
+      o
+        .setName('direction')
+        .setDescription('Roll over or under')
+        .setRequired(true)
+        .addChoices({ name: 'Under', value: 'under' }, { name: 'Over', value: 'over' }),
+    )
+    .addNumberOption((o) =>
+      o.setName('target').setDescription('Target (2 to 98)').setRequired(true).setMinValue(2).setMaxValue(98),
+    ),
+  async execute(interaction, ctx) {
+    const bet = interaction.options.getNumber('bet', true);
+    const direction = interaction.options.getString('direction', true) as 'over' | 'under';
+    const target = Number(interaction.options.getNumber('target', true).toFixed(2));
+    await runSimpleGame(interaction, ctx, 'dice', bet, (betCents, seeds) => {
+      const roll = Number((deriveFloat(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 0) * 100).toFixed(2));
+      const chance = direction === 'under' ? target : 100 - target;
+      const multiplier = Number((98 / chance).toFixed(4));
+      const won = direction === 'under' ? roll < target : roll > target;
+      const payoutCents = won ? Math.floor(betCents * multiplier) : 0;
+      return {
+        payoutCents,
+        multiplier: won ? multiplier : 0,
+        outcome: won ? 'win' : 'loss',
+        png: renderDiceSliderImage({ roll, target, direction, betCents, payoutCents, multiplier, won }),
+        title: `Dice • Rolled ${roll.toFixed(2)}`,
+        description: won
+          ? `Won **${formatMoney(payoutCents)}** (${multiplier.toFixed(2)}x)!`
+          : `Missed ${direction} ${target} (rolled **${roll.toFixed(2)}**).`,
+        color: won ? 0x22c55e : 0xf43f5e,
+        details: { roll, target, direction },
+      };
+    });
+  },
+};
+
+export const slotsCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('slots')
+    .setDescription('Spin the 3×3 neon slot machine')
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1)),
+  async execute(interaction, ctx) {
+    const bet = interaction.options.getNumber('bet', true);
+    await runSimpleGame(interaction, ctx, 'slots', bet, (betCents, seeds) => {
+      const floats = deriveFloats(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 9);
+      const grid: string[][] = [];
+      for (let r = 0; r < 3; r++) {
+        grid.push([
+          pickSlotSymbol(floats[r * 3]),
+          pickSlotSymbol(floats[r * 3 + 1]),
+          pickSlotSymbol(floats[r * 3 + 2]),
+        ]);
+      }
+
+      let totalMult = 0;
+      const winLines: number[] = [];
+      for (let r = 0; r < 3; r++) {
+        if (grid[r][0] === grid[r][1] && grid[r][1] === grid[r][2]) {
+          winLines.push(r);
+          const meta = SLOT_SYMBOLS.find((s) => s.sym === grid[r][0]);
+          totalMult += meta?.mult3 ?? 2;
+        }
+      }
+      if (totalMult === 0 && (grid[1][0] === grid[1][1] || grid[1][1] === grid[1][2])) {
+        totalMult = 0.5;
+        winLines.push(1);
+      }
+
+      const payoutCents = Math.floor(betCents * totalMult);
+      const won = payoutCents > 0;
+      return {
+        payoutCents,
+        multiplier: totalMult,
+        outcome: payoutCents >= betCents ? 'win' : payoutCents > 0 ? 'push' : 'loss',
+        png: renderSlotsMachineImage({ grid, betCents, payoutCents, multiplier: totalMult, winLines }),
+        title: `Neon Slots • ${won ? `${totalMult}x Win!` : 'Spin Complete'}`,
+        description: won ? `Hit payline(s) for **${formatMoney(payoutCents)}**!` : 'No winning payline this spin.',
+        color: won ? 0xfbbf24 : 0x64748b,
+        details: { grid, winLines },
+      };
+    });
+  },
+};
+
+export const rouletteCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('roulette')
+    .setDescription('Spin European Roulette (red, black, green, even, odd, 1st12, 2nd12, 3rd12, or 0–36)')
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addStringOption((o) =>
+      o.setName('choice').setDescription('e.g. red, black, green, even, odd, 1st12, 17').setRequired(true),
+    ),
+  async execute(interaction, ctx) {
+    const bet = interaction.options.getNumber('bet', true);
+    const choice = interaction.options.getString('choice', true).trim().toLowerCase();
+    const validKeywords = new Set(['red', 'black', 'green', 'even', 'odd', 'low', 'high', '1st12', '2nd12', '3rd12']);
+    const numPick = /^\d+$/.test(choice) ? Number(choice) : NaN;
+    if (!validKeywords.has(choice) && !(Number.isInteger(numPick) && numPick >= 0 && numPick <= 36)) {
+      await interaction.reply({
+        content: 'Invalid choice. Use `red`, `black`, `green`, `even`, `odd`, `low`, `high`, `1st12`, `2nd12`, `3rd12`, or `0`–`36`.',
+        ephemeral: true,
+      });
+      return;
+    }
+
+    await runSimpleGame(interaction, ctx, 'roulette', bet, (betCents, seeds) => {
+      const number = deriveInt(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 37, 0);
+      const color: 'red' | 'black' | 'green' = number === 0 ? 'green' : RED_NUMBERS.has(number) ? 'red' : 'black';
+
+      let mult = 0;
+      if (!Number.isNaN(numPick) && number === numPick) mult = 36;
+      else if (choice === 'green' && number === 0) mult = 36;
+      else if (choice === 'red' && color === 'red') mult = 2;
+      else if (choice === 'black' && color === 'black') mult = 2;
+      else if (choice === 'even' && number !== 0 && number % 2 === 0) mult = 2;
+      else if (choice === 'odd' && number % 2 === 1) mult = 2;
+      else if (choice === 'low' && number >= 1 && number <= 18) mult = 2;
+      else if (choice === 'high' && number >= 19 && number <= 36) mult = 2;
+      else if (choice === '1st12' && number >= 1 && number <= 12) mult = 3;
+      else if (choice === '2nd12' && number >= 13 && number <= 24) mult = 3;
+      else if (choice === '3rd12' && number >= 25 && number <= 36) mult = 3;
+
+      const payoutCents = Math.floor(betCents * mult);
+      const won = payoutCents > 0;
+      return {
+        payoutCents,
+        multiplier: mult,
+        outcome: won ? 'win' : 'loss',
+        png: renderRouletteResultImage({ number, color, choice, betCents, payoutCents, won }),
+        title: `Roulette • ${number} (${color.toUpperCase()})`,
+        description: won ? `Hit **${choice.toUpperCase()}** for **${formatMoney(payoutCents)}** (${mult}x)!` : `Ball landed on **${number} ${color}**.`,
+        color: won ? 0x22c55e : 0xf43f5e,
+        details: { number, color, choice },
+      };
+    });
+  },
+};
+
+export const plinkoCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('plinko')
+    .setDescription('Drop a ball down the Plinko peg board')
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addStringOption((o) =>
+      o
+        .setName('risk')
+        .setDescription('Risk level')
+        .addChoices({ name: 'Low', value: 'low' }, { name: 'Medium', value: 'medium' }, { name: 'High', value: 'high' }),
+    )
+    .addIntegerOption((o) =>
+      o.setName('rows').setDescription('Board rows (8 or 12)').addChoices({ name: '8 Rows', value: 8 }, { name: '12 Rows', value: 12 }),
+    ),
+  async execute(interaction, ctx) {
+    const bet = interaction.options.getNumber('bet', true);
+    const risk = interaction.options.getString('risk') ?? 'medium';
+    const rows = interaction.options.getInteger('rows') ?? 12;
+
+    await runSimpleGame(interaction, ctx, 'plinko', bet, (betCents, seeds) => {
+      const floats = deriveFloats(seeds.serverSeed, seeds.clientSeed, seeds.nonce, rows);
+      const pathDirs: number[] = floats.map((f) => (f >= 0.5 ? 1 : 0));
+      const bucketIndex = pathDirs.reduce<number>((sum, d) => sum + d, 0);
+      const multipliers = PLINKO_TABLES[risk][rows];
+      const mult = multipliers[bucketIndex] ?? 1;
+      const payoutCents = Math.floor(betCents * mult);
+      return {
+        payoutCents,
+        multiplier: mult,
+        outcome: payoutCents >= betCents ? 'win' : 'loss',
+        png: renderPlinkoBoardImage({ rows, risk, pathDirs, multipliers, bucketIndex, betCents, payoutCents }),
+        title: `Plinko • ${mult}x`,
+        description: `Ball landed in bucket **${mult}x** for **${formatMoney(payoutCents)}**!`,
+        color: mult >= 1 ? 0x22c55e : 0xf43f5e,
+        details: { rows, risk, bucketIndex, mult },
+      };
+    });
+  },
+};
+
+export const limboCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('limbo')
+    .setDescription('Pick any target multiplier (1.10x to 1000x)')
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) =>
+      o.setName('target').setDescription('Target multiplier').setRequired(true).setMinValue(1.1).setMaxValue(1000),
+    ),
+  async execute(interaction, ctx) {
+    const bet = interaction.options.getNumber('bet', true);
+    const target = Number(interaction.options.getNumber('target', true).toFixed(2));
+    await runSimpleGame(interaction, ctx, 'limbo', bet, (betCents, seeds) => {
+      const f = Math.max(0.0001, deriveFloat(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 0));
+      const rolled = Math.min(10000, Math.max(1, Number((0.98 / f).toFixed(2))));
+      const won = rolled >= target;
+      const payoutCents = won ? Math.floor(betCents * target) : 0;
+      return {
+        payoutCents,
+        multiplier: won ? target : 0,
+        outcome: won ? 'win' : 'loss',
+        png: renderLimboImage({ target, rolled, betCents, payoutCents, won }),
+        title: `Limbo • Rolled ${rolled.toFixed(2)}x`,
+        description: won ? `Hit target **${target.toFixed(2)}x** for **${formatMoney(payoutCents)}**!` : `Rolled **${rolled.toFixed(2)}x** (needed ${target.toFixed(2)}x).`,
+        color: won ? 0x22c55e : 0xf43f5e,
+        details: { target, rolled },
+      };
+    });
+  },
+};
+
+export const kenoCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('keno')
+    .setDescription('Pick 1–8 numbers from 1–40 (comma-separated, e.g. "3,7,14,22,35")')
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addStringOption((o) => o.setName('numbers').setDescription('1 to 8 unique numbers (1–40)').setRequired(true)),
+  async execute(interaction, ctx) {
+    const bet = interaction.options.getNumber('bet', true);
+    const raw = interaction.options.getString('numbers', true);
+    const picks = Array.from(
+      new Set(
+        raw
+          .split(/[\s,]+/)
+          .map((x) => Number(x))
+          .filter((n) => Number.isInteger(n) && n >= 1 && n <= 40),
+      ),
+    );
+    if (picks.length < 1 || picks.length > 8) {
+      await interaction.reply({ content: 'Provide 1 to 8 unique integers between 1 and 40.', ephemeral: true });
+      return;
+    }
+
+    await runSimpleGame(interaction, ctx, 'keno', bet, (betCents, seeds) => {
+      const pool = Array.from({ length: 40 }, (_, i) => i + 1);
+      const shuffled = fairShuffle(pool, seeds.serverSeed, seeds.clientSeed, seeds.nonce, 0);
+      const drawn = shuffled.slice(0, 10);
+      const drawnSet = new Set(drawn);
+      const hits = picks.filter((n) => drawnSet.has(n)).length;
+      const mult = KENO_PAYOUTS[picks.length]?.[hits] ?? 0;
+      const payoutCents = Math.floor(betCents * mult);
+      const won = payoutCents > 0;
+      return {
+        payoutCents,
+        multiplier: mult,
+        outcome: won ? 'win' : 'loss',
+        png: renderKenoBoardImage({ picks, drawn, betCents, payoutCents, multiplier: mult }),
+        title: `Keno • ${hits} Hits`,
+        description: won ? `Matched **${hits}** numbers for **${formatMoney(payoutCents)}** (${mult}x)!` : `Matched ${hits} of ${picks.length} picks.`,
+        color: won ? 0x22c55e : 0xf43f5e,
+        details: { picks, drawn, hits },
+      };
+    });
+  },
+};
+
+export const instantGameCommands: CommandModule[] = [
+  coinflipCommand,
+  diceCommand,
+  slotsCommand,
+  rouletteCommand,
+  plinkoCommand,
+  limboCommand,
+  kenoCommand,
+];
