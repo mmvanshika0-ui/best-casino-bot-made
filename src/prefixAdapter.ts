@@ -39,6 +39,7 @@ export const COMMAND_ALIASES: Record<string, string> = {
   ref: 'referral',
   jp: 'jackpot',
   h: 'help',
+  guide: 'help',
 };
 
 const COIN_SHORTCUTS: Record<string, string> = {
@@ -117,18 +118,32 @@ function parseCommandArgs(cmdName: string, args: string[], userBalanceCents: num
       break;
     case 'deposit':
     case 'convert': {
-      const c = normalizeCoin(args[0]);
-      if (c) out.strings.coin = c;
-      setNum('amount', args[1]);
+      // Allow both `.dep ltc 10` and `.dep 10 ltc`
+      if (args[0] && normalizeBet(args[0]) !== undefined && args[1]) {
+        setNum('amount', args[0]);
+        const c = normalizeCoin(args[1]);
+        if (c) out.strings.coin = c;
+      } else {
+        const c = normalizeCoin(args[0]);
+        if (c) out.strings.coin = c;
+        setNum('amount', args[1]);
+      }
       break;
     }
     case 'deposit-status':
       if (args[0]) out.strings.invoice_id = args[0];
       break;
     case 'withdraw': {
-      const c = normalizeCoin(args[0]);
-      if (c) out.strings.coin = c;
-      setNum('amount', args[1]);
+      // Allow both `.wd ltc 10 <addr>` and `.wd 10 ltc <addr>`
+      if (args[0] && normalizeBet(args[0]) !== undefined && args[1]) {
+        setNum('amount', args[0]);
+        const c = normalizeCoin(args[1]);
+        if (c) out.strings.coin = c;
+      } else {
+        const c = normalizeCoin(args[0]);
+        if (c) out.strings.coin = c;
+        setNum('amount', args[1]);
+      }
       if (args[2]) out.strings.address = args[2];
       break;
     }
@@ -263,6 +278,12 @@ function parseCommandArgs(cmdName: string, args: string[], userBalanceCents: num
         setNum('amount', args[1]);
         setNum('winners', args[2]);
         setNum('seconds', args[3]);
+      } else if (sub === 'housebal') {
+        if (args[1]) out.strings.action = args[1].toLowerCase();
+        const c = normalizeCoin(args[2]);
+        if (c) out.strings.coin = c;
+        setNum('amount', args[3]);
+        if (args[4]) out.strings.unit = args[4].toLowerCase();
       }
       break;
     }
@@ -422,7 +443,7 @@ export async function dispatchPrefixCommand(
     editReply: async (payload: string | InteractionReplyOptions) => {
       const clean = stripEphemeral(payload);
       if (sentMessage) {
-        return await sentMessage.edit(clean as any);
+        return await sentMessage.edit({ content: '', ...clean } as any);
       }
       replied = true;
       sentMessage = await message.reply(clean as any);

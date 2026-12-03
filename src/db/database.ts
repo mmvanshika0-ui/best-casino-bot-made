@@ -308,6 +308,42 @@ export class CasinoDatabase {
     return this.getSetting(`rank_role:${rankId}`, config.rankRoleIds[rankId] ?? '');
   }
 
+  public getHouseCoinOverride(coin: string): number | null {
+    const raw = this.getSetting(`house_override:${coin}`, '');
+    if (raw === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+
+  public setHouseCoinOverride(coin: string, cryptoAmount: number): void {
+    this.setSetting(`house_override:${coin}`, String(Math.max(0, cryptoAmount)));
+  }
+
+  public getHouseCoinBonus(coin: string): number {
+    const raw = this.getSetting(`house_bonus:${coin}`, '0');
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  public adjustHouseCoinBonus(coin: string, deltaCrypto: number): number {
+    const next = Math.max(0, this.getHouseCoinBonus(coin) + deltaCrypto);
+    this.setSetting(`house_bonus:${coin}`, String(next));
+    return next;
+  }
+
+  public clearHouseCoinAdjustment(coin: string): void {
+    this.db.prepare('DELETE FROM bot_settings WHERE key IN (?, ?)').run(`house_override:${coin}`, `house_bonus:${coin}`);
+  }
+
+  public close(): void {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // ignore checkpoint errors during shutdown
+    }
+    this.db.close();
+  }
+
   public logTransaction(userId: string, type: string, amountCents: number, description: string): void {
     this.db
       .prepare('INSERT INTO transactions (user_id, type, amount_cents, description, created_at) VALUES (?, ?, ?, ?, ?)')

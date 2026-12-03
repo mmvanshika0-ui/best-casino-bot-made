@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import path from 'node:path';
 
 export interface RankTier {
   id: string;
@@ -203,6 +204,22 @@ function usdToCents(raw: string | undefined, fallbackUsd: number): number {
   return Math.round((Number.isFinite(n) && n >= 0 ? n : fallbackUsd) * 100);
 }
 
+function normalizeWebhookBaseUrl(): string {
+  const raw =
+    process.env.PUBLIC_WEBHOOK_BASE_URL?.trim() ||
+    (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}` : 'http://localhost:8787');
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  return withScheme.replace(/\/+$/, '');
+}
+
+function resolveDbPath(): string {
+  if (process.env.DB_PATH?.trim()) return process.env.DB_PATH.trim();
+  if (process.env.RAILWAY_VOLUME_MOUNT_PATH?.trim()) {
+    return path.join(process.env.RAILWAY_VOLUME_MOUNT_PATH.trim(), 'casino.sqlite');
+  }
+  return './data/casino.sqlite';
+}
+
 export const config = {
   discordToken: process.env.DISCORD_TOKEN ?? '',
   discordClientId: process.env.DISCORD_CLIENT_ID ?? '',
@@ -212,13 +229,10 @@ export const config = {
     .map((s) => s.trim())
     .filter(Boolean),
   adminRoleId: process.env.ADMIN_ROLE_ID ?? '',
-  dbPath: process.env.DB_PATH ?? './data/casino.sqlite',
+  dbPath: resolveDbPath(),
   webhookHost: process.env.WEBHOOK_HOST ?? '0.0.0.0',
   webhookPort: Number(process.env.PORT ?? process.env.WEBHOOK_PORT ?? 8787),
-  publicWebhookBaseUrl: (
-    process.env.PUBLIC_WEBHOOK_BASE_URL ||
-    (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : 'http://localhost:8787')
-  ).replace(/\/+$/, ''),
+  publicWebhookBaseUrl: normalizeWebhookBaseUrl(),
   autoDeployCommands: (process.env.AUTO_DEPLOY_COMMANDS ?? 'true').toLowerCase() === 'true',
   apironeSandbox: (process.env.APIRONE_SANDBOX ?? 'true').toLowerCase() === 'true',
   apironeAccountId: process.env.APIRONE_ACCOUNT_ID ?? '',

@@ -96,7 +96,7 @@ export const housebalCommand: CommandModule = {
     .setDescription('View live Apirone house funds available for instant /withdraw'),
   async execute(interaction, ctx) {
     await interaction.deferReply();
-    const { coins, totalUsdCents, sandbox } = await ctx.apirone.getHouseBalances();
+    const { coins, totalUsdCents, sandbox } = await ctx.apirone.getHouseBalances(ctx.db);
     const png = renderHouseBalanceImage(coins, totalUsdCents, sandbox);
     const attachment = new AttachmentBuilder(png, { name: 'housebal.png' });
 
@@ -133,7 +133,14 @@ export const depositCommand: CommandModule = {
       return;
     }
 
-    const coin = interaction.options.getString('coin', true);
+    const coin = interaction.options.getString('coin', true).toLowerCase();
+    if (!COIN_CATALOG[coin]) {
+      await interaction.reply({
+        content: `Unsupported coin \`${coin}\`. Supported coins: ${config.supportedCoins.map((c) => `\`${c}\``).join(', ')}`,
+        ephemeral: true,
+      });
+      return;
+    }
     const amountCents = parseAmountCents(interaction.options.getNumber('amount', true));
     if (!amountCents || amountCents < config.minDepositCents) {
       await interaction.reply({
@@ -210,7 +217,14 @@ export const withdrawCommand: CommandModule = {
     )
     .addStringOption((opt) => opt.setName('address').setDescription('Destination wallet address').setRequired(true)),
   async execute(interaction, ctx) {
-    const coin = interaction.options.getString('coin', true);
+    const coin = interaction.options.getString('coin', true).toLowerCase();
+    if (!COIN_CATALOG[coin]) {
+      await interaction.reply({
+        content: `Unsupported coin \`${coin}\`. Supported coins: ${config.supportedCoins.map((c) => `\`${c}\``).join(', ')}`,
+        ephemeral: true,
+      });
+      return;
+    }
     const amountCents = parseAmountCents(interaction.options.getNumber('amount', true));
     const address = interaction.options.getString('address', true).trim();
 
@@ -264,7 +278,7 @@ export const withdrawCommand: CommandModule = {
       }
 
       // Verify house liquidity for selected coin before locking funds
-      const house = await ctx.apirone.getHouseBalances();
+      const house = await ctx.apirone.getHouseBalances(ctx.db);
       const coinLiquidity = house.coins.find((c) => c.coin === coin);
       if (!coinLiquidity || coinLiquidity.usdValueCents < amountCents) {
         await interaction.editReply(
@@ -297,7 +311,7 @@ export const withdrawCommand: CommandModule = {
         return;
       }
 
-      const transfer = await ctx.apirone.sendWithdrawal(coin, address, amountCents);
+      const transfer = await ctx.apirone.sendWithdrawal(coin, address, amountCents, ctx.db);
       if (!transfer.ok) {
         ctx.db.transaction(() => {
           ctx.db.db
@@ -432,7 +446,14 @@ export const convertCommand: CommandModule = {
     )
     .addNumberOption((opt) => opt.setName('amount').setDescription('USD amount').setRequired(true).setMinValue(0.1)),
   async execute(interaction, ctx) {
-    const coin = interaction.options.getString('coin', true);
+    const coin = interaction.options.getString('coin', true).toLowerCase();
+    if (!COIN_CATALOG[coin]) {
+      await interaction.reply({
+        content: `Unsupported coin \`${coin}\`. Supported coins: ${config.supportedCoins.map((c) => `\`${c}\``).join(', ')}`,
+        ephemeral: true,
+      });
+      return;
+    }
     const usd = interaction.options.getNumber('amount', true);
     const prices = await ctx.apirone.getPricesUsd();
     const price = prices[coin] ?? 1;

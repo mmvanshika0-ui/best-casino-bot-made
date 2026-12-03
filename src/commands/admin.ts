@@ -5,9 +5,14 @@ import {
   EmbedBuilder,
   SlashCommandBuilder,
 } from 'discord.js';
-import { formatMoney, parseAmountCents, RANK_TIERS } from '../config.js';
+import { COIN_CATALOG, config, formatMoney, parseAmountCents, RANK_TIERS } from '../config.js';
 import type { DepositRecord, WithdrawalRecord } from '../db/database.js';
 import { isBotAdmin, type CommandModule } from '../types.js';
+
+const coinChoices = config.supportedCoins.map((c) => ({
+  name: `${COIN_CATALOG[c].symbol} (${COIN_CATALOG[c].network})`,
+  value: c,
+}));
 
 const rankChoices = RANK_TIERS.map((r) => ({ name: r.name, value: r.id }));
 const gameChoices = [
@@ -143,6 +148,32 @@ export const adminCommand: CommandModule = {
         .addNumberOption((o) => o.setName('amount').setDescription('Prize per winner (USD)').setRequired(true).setMinValue(0.5))
         .addIntegerOption((o) => o.setName('winners').setDescription('Number of winners').setRequired(true).setMinValue(1).setMaxValue(10))
         .addIntegerOption((o) => o.setName('seconds').setDescription('Duration in seconds').setRequired(true).setMinValue(10).setMaxValue(3600)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('housebal')
+        .setDescription('Add, set, or clear crypto liquidity shown in /housebal')
+        .addStringOption((o) =>
+          o
+            .setName('action')
+            .setDescription('add, set, or clear')
+            .setRequired(true)
+            .addChoices({ name: 'Add Amount', value: 'add' }, { name: 'Set Exact Amount', value: 'set' }, { name: 'Clear Override', value: 'clear' }),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('coin')
+            .setDescription('Cryptocurrency')
+            .setRequired(true)
+            .addChoices(...coinChoices),
+        )
+        .addNumberOption((o) => o.setName('amount').setDescription('Amount (USD or crypto)').setMinValue(0))
+        .addStringOption((o) =>
+          o
+            .setName('unit')
+            .setDescription('Unit for amount (default: usd)')
+            .addChoices({ name: 'USD ($)', value: 'usd' }, { name: 'Crypto Units', value: 'crypto' }),
+        ),
     ),
 
   async execute(interaction, ctx) {
@@ -268,7 +299,7 @@ export const adminCommand: CommandModule = {
         return;
       }
       await interaction.deferReply({ ephemeral: true });
-      const transfer = await ctx.apirone.sendWithdrawal(wd.coin, wd.address, wd.amount_cents);
+      const transfer = await ctx.apirone.sendWithdrawal(wd.coin, wd.address, wd.amount_cents, ctx.db);
       if (!transfer.ok) {
         ctx.db.transaction(() => {
           ctx.db.db
@@ -386,6 +417,50 @@ export const adminCommand: CommandModule = {
         (l) => `• <t:${Math.floor(l.created_at / 1000)}:R> <@${l.actor_id}> \`${l.action}\` ${l.target_id ? `<@${l.target_id}>` : ''} — ${l.details}`,
       );
       await interaction.reply({ ephemeral: true, content: lines.join('\n') || 'Audit log is empty.' });
+      return;
+    }
+
+    if (sub === 'housebal') {
+      const action = interaction.options.getString('action', true) as 'add' | 'set' | 'clear';
+      const coin = interaction.options.getString('coin', true).toLowerCase();
+      if (!COIN_CATALOG[coin]) {
+        await interaction.reply({ content: `Unsupported coin \`${coin}\`.`, ephemeral: true });
+        return;
+      }
+
+      if (action === 'clear') {
+        ctx.db.clearHouseCoinAdjustment(coin);
+        ctx.db.logAudit(interaction.user.id, 'housebal', null, `clear ${coin}`);
+        await interaction.reply({ ephemeral: true, content: `Cleared custom housebal adjustment for **${coin.toUpperCase()}**.` });
+        return;
+      }
+
+      const rawAmount = interaction.options.getNumber('amount');
+      if (rawAmount === null || rawAmount < 0) {
+        await interaction.reply({ content: 'Please specify a valid amount >= 0.', ephemeral: true });
+        return;
+      }
+
+      const unit = (interaction.options.getString('unit') ?? 'usd').toLowerCase();
+      const prices = await ctx.apirone.getPricesUsd();
+      const priceUsd = prices[coin] ?? 1;
+      const cryptoAmount = unit === 'crypto' ? rawAmount : rawAmount / priceUsd;
+
+      if (action === 'set') {
+        ctx.db.setHouseCoinOverride(coin, cryptoAmount);
+        ctx.db.setSetting(`house_bonus:${coin}`, '0');
+        ctx.db.logAudit(interaction.user.id, 'housebal', null, `set ${coin} = ${cryptoAmount.toFixed(6)} (${unit}=${rawAmount})`);
+      } else {
+        ctx.db.adjustHouseCoinBonus(coin, cryptoAmount);
+        ctx.db.logAudit(interaction.user.id, 'housebal', null, `add ${coin} +${cryptoAmount.toFixed(6)} (${unit}=${rawAmount})`);
+      }
+
+      const updated = await ctx.apirone.getHouseBalances(ctx.db);
+      const item = updated.coins.find((c) => c.coin === coin);
+      await interaction.reply({
+        ephemeral: true,
+        content: `Updated **${COIN_CATALOG[coin].symbol} (${COIN_CATALOG[coin].network})** house balance: **${item?.cryptoAmount.toFixed(6) ?? cryptoAmount.toFixed(6)} ${COIN_CATALOG[coin].symbol}** (**${formatMoney(item?.usdValueCents ?? 0)}**).`,
+      });
       return;
     }
 

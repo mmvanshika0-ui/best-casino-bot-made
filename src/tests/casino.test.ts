@@ -90,6 +90,14 @@ test('Database atomic bets, rank progression, and idempotent deposits', async ()
   assert.equal(firstCredit.creditedNow, true);
   const dupCredit = db.creditDepositAtomic(inv.invoiceId, 'tx_abc123', 'completed');
   assert.equal(dupCredit.creditedNow, false);
+
+  // Admin housebal override & bonus persistence
+  db.setHouseCoinOverride('ltc', 12.5);
+  db.adjustHouseCoinBonus('ltc', 2.5);
+  const houseWithAdj = await apirone.getHouseBalances(db);
+  const ltcRow = houseWithAdj.coins.find((c) => c.coin === 'ltc');
+  assert.equal(ltcRow?.cryptoAmount, 15);
+  db.clearHouseCoinAdjustment('ltc');
 });
 
 test('Apirone sandbox address validation and withdrawals', async () => {

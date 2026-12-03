@@ -1,39 +1,227 @@
-import { EmbedBuilder, SlashCommandBuilder } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  SlashCommandBuilder,
+  StringSelectMenuBuilder,
+  type InteractionEditReplyOptions,
+} from 'discord.js';
 import { formatMoney } from '../config.js';
 import type { BetRecord } from '../db/database.js';
 import { deriveFloat } from '../services/fairness.js';
 import type { CommandModule } from '../types.js';
 
+interface HelpPage {
+  id: string;
+  label: string;
+  description: string;
+  title: string;
+  body: string;
+}
+
+const HELP_PAGES: HelpPage[] = [
+  {
+    id: 'main',
+    label: 'Main Menu',
+    description: 'Overview, quick start & chip rate',
+    title: 'ℹ️ Help Command - Main Menu',
+    body: [
+      'Welcome to **HOKAS BET**, the best Discord Crypto Casino Bot.',
+      '💡 New here? Read `.guide` or pick a category below!',
+      '',
+      '**Rate:** `$1.00` Chips = `$1.00` USD (Instant Crypto via Apirone)',
+      '**Commands:** Both `.command` and `/command` work everywhere.',
+      '',
+      '**Quick Start:**',
+      '• `.bal` — Check your wallet & vault card',
+      '• `.dep ltc 10` — Deposit fast crypto automatically',
+      '• `.hb` — View live house funds for `.wd`',
+      '• `.slots 5` / `.crash 5` / `.bj 5` — Play with high-res visuals',
+    ].join('\n'),
+  },
+  {
+    id: 'games',
+    label: 'Casino Games',
+    description: '15 provably fair games with PNG & GIF visuals',
+    title: '🎰 Help Command - Casino Games',
+    body: [
+      '**Animated & Interactive Games:**',
+      '• `.slots <bet>` — Animated 3×3 Neon Slots with 3D icons',
+      '• `.crash <bet> [auto]` — Live rocket curve & Cash Out',
+      '• `.bj <bet>` — Blackjack with Hit / Stand / Double buttons',
+      '• `.mines <bet> [mines]` — 5×5 Mines board',
+      '• `.hilo <bet>` — Higher / Lower card streak',
+      '• `.towers <bet> [easy|medium]` — 8-floor Dragon Towers',
+      '',
+      '**Instant Visual Games:**',
+      '• `.cf <bet> <h|t>` — Coinflip (1.96x)',
+      '• `.dice <bet> <over|under> <target>` — Dice slider',
+      '• `.rl <bet> <choice>` — European Roulette (`red`, `black`, `0-36`, `1st12`)',
+      '• `.plinko <bet> [low|medium|high] [8|12]` — Plinko pegs',
+      '• `.limbo <bet> <target>` — Limbo multiplier (up to 1000x)',
+      '• `.keno <bet> <1,5,12,24>` — 40-ball Keno grid',
+      '• `.rps <bet> <rock|paper|scissors>` • `.duel <@user> <bet>` • `.jackpot [bet]`',
+    ].join('\n'),
+  },
+  {
+    id: 'wallet',
+    label: 'Wallet & Crypto',
+    description: 'Deposits, withdrawals, housebal & vault',
+    title: '💰 Help Command - Wallet & Crypto',
+    body: [
+      '• `.bal [@user]` / `/balance` — View chip & vault wallet card',
+      '• `.profile [@user]` — Detailed win rate, wager & referral stats',
+      '• `.hb` / `/housebal` — Live house funds image available for withdrawal',
+      '• `.dep <coin> <usd>` / `/deposit` — Create instant Apirone invoice',
+      '• `.ds <invoice_id>` / `/deposit-status` — Check deposit status',
+      '• `.wd <coin> <usd> <address>` / `/withdraw` — Fast crypto payout',
+      '• `.vault <deposit|withdraw> <usd>` — Lock chips in safe vault',
+      '• `.tip <@user> <usd>` — Send chips to another player',
+      '• `.convert <coin> <usd>` — Live crypto price preview',
+      '• `.tx` / `.wds` / `.wr` — Transactions, withdrawals & playthrough left',
+    ].join('\n'),
+  },
+  {
+    id: 'ranks',
+    label: 'VIP Rank & Rewards',
+    description: 'Rank line, auto-role claiming & bonuses',
+    title: '🏆 Help Command - VIP Rank & Rewards',
+    body: [
+      '• `.rank [@user]` / `/rank` — View your VIP progress line & click **Claim Rank** to receive bonus chips + automatic Discord role!',
+      '• `.daily` — Claim daily streak bonus',
+      '• `.weekly` / `.monthly` — Wager-scaled VIP bonuses',
+      '• `.rb` / `/rakeback` — Claim accumulated wager rakeback',
+      '• `.promo <code>` — Redeem promo code',
+      '• `.ref [code]` — View or bind referral code (0.15% commission)',
+      '• `.rain <usd>` — Drop chip rain in chat',
+      '• `.lb [wagered|balance|profit]` — Top players leaderboard',
+    ].join('\n'),
+  },
+  {
+    id: 'fairness',
+    label: 'Fairness & Safety',
+    description: 'Provably fair verification & self-exclusion',
+    title: '🛡️ Help Command - Fairness & Safety',
+    body: [
+      '• `.fairness [new_seed]` — View or rotate HMAC-SHA256 server/client seeds',
+      '• `.verify <bet_id>` — Cryptographically verify any past bet outcome',
+      '• `.self-exclude <hours>` — Voluntarily lock yourself from betting',
+    ].join('\n'),
+  },
+  {
+    id: 'admin',
+    label: 'Admin Commands',
+    description: 'House liquidity, user balances & approvals',
+    title: '⚙️ Help Command - Admin Commands',
+    body: [
+      '• `.admin housebal <add|set|clear> <coin> [amount] [usd|crypto]` — Manage crypto liquidity shown in `/housebal`',
+      '• `.admin give <@user> <usd>` / `.admin take <@user> <usd>` / `.admin set-balance`',
+      '• `.admin freeze <@user>` / `.admin unfreeze <@user>` / `.admin wipe <@user>`',
+      '• `.admin credit-invoice <id>` / `.admin deposits` / `.admin toggle-deposits <on|off>`',
+      '• `.admin withdrawals` / `.admin approve-withdraw <id>` / `.admin reject-withdraw <id>`',
+      '• `.admin set-rank-role <rank> <@role>` / `.admin toggle-game <game> <on|off>`',
+      '• `.admin create-promo <code> <usd> <uses>` / `.admin giveaway <usd> <winners> <sec>`',
+      '• `.admin stats` / `.admin audit-log`',
+    ].join('\n'),
+  },
+];
+
 export const helpCommand: CommandModule = {
-  data: new SlashCommandBuilder().setName('help').setDescription('View all casino games, crypto, rank & economy commands'),
-  async execute(interaction) {
-    const embed = new EmbedBuilder()
-      .setColor(0x38bdf8)
-      .setTitle('Casino Bot Command Guide (Use / or .)')
-      .setDescription(
-        'Every command works with **both `/command` and `.command`** (e.g. `.bal`, `.hb`, `.dep ltc 10`, `.wd ltc 10 <addr>`, `.cf 5 h`, `.slots 5`, `.crash 5`, `.bj 5`, `.mines 5 3`).',
-      )
-      .addFields(
-        {
-          name: 'Crypto & Wallet (Apirone)',
-          value:
-            '`/balance` `/profile` `/housebal` `/deposit` `/deposit-status` `/withdraw` `/vault` `/tip` `/convert` `/transactions` `/withdrawals` `/wager-req`',
-        },
-        {
-          name: 'VIP Rank & Rewards',
-          value: '`/rank` (Progress bar + Claim Role) `/daily` `/weekly` `/monthly` `/rakeback` `/promo` `/referral` `/rain` `/leaderboard`',
-        },
-        {
-          name: 'Casino Games (With High-Res Visuals)',
-          value:
-            '`/coinflip` `/dice` `/blackjack` `/mines` `/crash` `/slots` `/roulette` `/hilo` `/plinko` `/limbo` `/keno` `/towers` `/rps` `/duel` `/jackpot`',
-        },
-        {
-          name: 'Fairness & Safety',
-          value: '`/fairness` `/verify` `/self-exclude`',
-        },
+  data: new SlashCommandBuilder().setName('help').setDescription('Open the HOKAS BET interactive help menu'),
+  async execute(interaction, ctx) {
+    let pageIndex = 0;
+    const avatarUrl = ctx.client.user?.displayAvatarURL() ?? undefined;
+
+    const buildPayload = (idx: number) => {
+      const page = HELP_PAGES[idx];
+      const embed = new EmbedBuilder()
+        .setColor(0x38bdf8)
+        .setTitle(page.title)
+        .setDescription(page.body)
+        .setFooter({ text: `HOKAS BET • Page ${idx + 1}/${HELP_PAGES.length}`, iconURL: avatarUrl });
+
+      const select = new StringSelectMenuBuilder()
+        .setCustomId(`help_select_${interaction.id}`)
+        .setPlaceholder('Select a category')
+        .addOptions(
+          HELP_PAGES.map((p, i) => ({
+            label: p.label,
+            description: p.description,
+            value: String(i),
+            default: i === idx,
+          })),
+        );
+
+      const row1 = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select);
+      const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`help_prev_${interaction.id}`)
+          .setLabel('← Previous')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(idx === 0),
+        new ButtonBuilder().setCustomId(`help_home_${interaction.id}`).setLabel('Home').setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(`help_next_${interaction.id}`)
+          .setLabel('Next →')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(idx === HELP_PAGES.length - 1),
       );
-    await interaction.reply({ embeds: [embed], ephemeral: true });
+      const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(`help_tos_${interaction.id}`).setLabel('Terms Of Service').setStyle(ButtonStyle.Secondary),
+      );
+
+      return { embeds: [embed], components: [row1, row2, row3] };
+    };
+
+    const msg = await interaction.reply({ ...buildPayload(pageIndex), fetchReply: true });
+    const collector = msg.createMessageComponentCollector({ time: 180_000 });
+
+    collector.on('collect', async (comp) => {
+      if (comp.user.id !== interaction.user.id) {
+        await comp.reply({ content: 'Run `.help` or `/help` to open your own menu.', ephemeral: true });
+        return;
+      }
+
+      if (comp.isStringSelectMenu()) {
+        pageIndex = Math.max(0, Math.min(HELP_PAGES.length - 1, Number(comp.values[0]) || 0));
+        await comp.update(buildPayload(pageIndex));
+        return;
+      }
+
+      if (comp.isButton()) {
+        if (comp.customId.startsWith('help_tos_')) {
+          const tosEmbed = new EmbedBuilder()
+            .setColor(0xfbbf24)
+            .setTitle('HOKAS BET • Terms Of Service')
+            .setDescription(
+              [
+                '1. **Eligibility:** You must follow Discord Terms of Service and be of legal age in your jurisdiction.',
+                '2. **Playthrough:** Deposited funds carry a 1x wager requirement before withdrawal (anti-arbitrage).',
+                '3. **Provably Fair:** All outcomes are deterministically derived via HMAC-SHA256 and verifiable with `/verify`.',
+                '4. **Abuse:** Multi-accounting, exploit abuse, or chargeback attempts result in account freeze.',
+                '5. **Responsible Play:** Use `.self-exclude <hours>` anytime to take a break.',
+              ].join('\n'),
+            )
+            .setFooter({ text: 'HOKAS BET', iconURL: avatarUrl });
+          await comp.reply({ embeds: [tosEmbed], ephemeral: true });
+          return;
+        }
+
+        if (comp.customId.startsWith('help_prev_')) {
+          pageIndex = Math.max(0, pageIndex - 1);
+        } else if (comp.customId.startsWith('help_next_')) {
+          pageIndex = Math.min(HELP_PAGES.length - 1, pageIndex + 1);
+        } else if (comp.customId.startsWith('help_home_')) {
+          pageIndex = 0;
+        }
+        await comp.update(buildPayload(pageIndex));
+      }
+    });
+
+    collector.on('end', async () => {
+      await msg.edit({ components: [] } as InteractionEditReplyOptions).catch(() => {});
+    });
   },
 };
 

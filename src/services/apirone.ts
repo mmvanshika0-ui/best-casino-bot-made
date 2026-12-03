@@ -163,6 +163,7 @@ export class ApironeService {
     }
 
     const minorAmount = this.toMinorUnits(coin, humanCrypto);
+    const amountField = BigInt(minorAmount) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(minorAmount) : minorAmount;
     const callbackUrl = `${config.publicWebhookBaseUrl}/webhooks/apirone?secret=${encodeURIComponent(config.apironeCallbackSecret)}`;
 
     const res = await fetch(`${this.baseUrl}/accounts/${encodeURIComponent(config.apironeAccountId)}/invoices`, {
@@ -170,12 +171,12 @@ export class ApironeService {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         currency: coin,
-        amount: Number(minorAmount),
+        amount: amountField,
         lifetime: 3600,
-        'callback-url': callbackUrl,
+        callback_url: callbackUrl,
         'user-data': {
-          title: `Casino Deposit (${userId})`,
-          merchant: 'Discord Casino',
+          title: `HOKAS BET Deposit (${userId})`,
+          merchant: 'HOKAS BET',
           url: '',
         },
       }),
@@ -183,19 +184,24 @@ export class ApironeService {
 
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(`Apirone invoice error (${res.status}): ${errText.slice(0, 200)}`);
+      throw new Error(`Apirone invoice error (${res.status}): ${errText.slice(0, 220)}`);
     }
 
     const data = (await res.json()) as {
-      invoice: string;
+      invoice?: string;
+      id?: string;
       address?: string;
       'invoice-url'?: string;
+      invoice_url?: string;
       amount?: number | string;
     };
 
-    const invoiceId = data.invoice;
+    const invoiceId = data.invoice ?? data.id ?? '';
+    if (!invoiceId) {
+      throw new Error('Apirone returned an unexpected invoice response (missing invoice ID).');
+    }
     const address = data.address ?? 'See payment link';
-    const invoiceUrl = data['invoice-url'] ?? `https://apirone.com/invoice/${invoiceId}`;
+    const invoiceUrl = data['invoice-url'] ?? data.invoice_url ?? `https://apirone.com/invoice/${invoiceId}`;
     const now = Date.now();
 
     db.db
@@ -216,7 +222,7 @@ export class ApironeService {
     };
   }
 
-  public async getHouseBalances(): Promise<{ coins: HouseCoinBalance[]; totalUsdCents: number; sandbox: boolean }> {
+  public async getHouseBalances(db?: CasinoDatabase): Promise<{ coins: HouseCoinBalance[]; totalUsdCents: number; sandbox: boolean }> {
     const prices = await this.getPricesUsd();
     const rawBalances: Record<string, number> = {};
 
@@ -278,7 +284,9 @@ export class ApironeService {
     let totalUsdCents = 0;
     const coins: HouseCoinBalance[] = this.getSupportedCoins().map((code) => {
       const meta = COIN_CATALOG[code];
-      const cryptoAmount = rawBalances[code] ?? 0;
+      const override = db?.getHouseCoinOverride(code) ?? null;
+      const bonus = db?.getHouseCoinBonus(code) ?? 0;
+      const cryptoAmount = override !== null ? override + bonus : (rawBalances[code] ?? 0) + bonus;
       const priceUsd = prices[code] ?? 1;
       const usdValueCents = Math.round(cryptoAmount * priceUsd * 100);
       totalUsdCents += usdValueCents;
@@ -302,17 +310,45 @@ export class ApironeService {
     };
   }
 
-  public async sendWithdrawal(coin: string, address: string, amountCents: number): Promise<TransferResult> {
+  private async getAccessToken(): Promise<string | null> {
+    if (!config.apironeAccountId || !config.apironeTransferKey) return null;
+    try {
+      const res = await fetch(`${this.baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          login: config.apironeAccountId,
+          password: config.apironeTransferKey,
+        }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { 'access-token'?: string; access_token?: string; token?: string };
+      return data['access-token'] ?? data.access_token ?? data.token ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  public async sendWithdrawal(coin: string, address: string, amountCents: number, db?: CasinoDatabase): Promise<TransferResult> {
     const prices = await this.getPricesUsd();
     const price = prices[coin] ?? 1;
     const humanCrypto = amountCents / 100 / price;
 
     if (config.apironeSandbox || !config.apironeAccountId || !config.apironeTransferKey) {
-      const current = SANDBOX_BALANCES[coin] ?? 0;
-      if (current < humanCrypto) {
+      const base = SANDBOX_BALANCES[coin] ?? 0;
+      const override = db?.getHouseCoinOverride(coin) ?? null;
+      const bonus = db?.getHouseCoinBonus(coin) ?? 0;
+      const available = (override !== null ? override : base) + bonus;
+      if (available < humanCrypto) {
         return { ok: false, txHash: null, error: 'Insufficient sandbox house liquidity for this coin.' };
       }
-      SANDBOX_BALANCES[coin] = Number((current - humanCrypto).toFixed(8));
+      if (db && override !== null) {
+        db.setHouseCoinOverride(coin, Math.max(0, override - humanCrypto));
+      } else if (db && bonus >= humanCrypto) {
+        db.adjustHouseCoinBonus(coin, -humanCrypto);
+      } else {
+        SANDBOX_BALANCES[coin] = Math.max(0, Number((base - humanCrypto).toFixed(8)));
+      }
       return {
         ok: true,
         txHash: `sandbox_tx_${crypto.randomBytes(10).toString('hex')}`,
@@ -320,19 +356,30 @@ export class ApironeService {
     }
 
     const minorAmount = this.toMinorUnits(coin, humanCrypto);
+    const amountField = BigInt(minorAmount) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(minorAmount) : minorAmount;
+    const accessToken = await this.getAccessToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
+
+    const payload: Record<string, unknown> = {
+      currency: coin,
+      destinations: [
+        {
+          address: address.trim(),
+          amount: amountField,
+        },
+      ],
+    };
+    if (!accessToken) {
+      payload['transfer-key'] = config.apironeTransferKey;
+    }
+
     const res = await fetch(`${this.baseUrl}/accounts/${encodeURIComponent(config.apironeAccountId)}/transfer`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        'transfer-key': config.apironeTransferKey,
-        currency: coin,
-        destinations: [
-          {
-            address: address.trim(),
-            amount: Number(minorAmount),
-          },
-        ],
-      }),
+      headers,
+      body: JSON.stringify(payload),
     });
 
     if (!res.ok) {

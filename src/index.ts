@@ -14,6 +14,7 @@ async function main(): Promise<void> {
     throw new Error('Missing DISCORD_TOKEN in .env. Copy .env.example to .env and fill in your bot token.');
   }
 
+  console.log(`[DB] SQLite path: ${config.dbPath} (Railway Volume: ${process.env.RAILWAY_VOLUME_MOUNT_PATH || 'not mounted'})`);
   const db = new CasinoDatabase(config.dbPath);
   const apirone = new ApironeService();
   const client = new Client({
@@ -22,6 +23,15 @@ async function main(): Promise<void> {
 
   const commandMap = new Map<string, CommandModule>(allCommands.map((c) => [c.data.name, c]));
   const ctx: BotContext = { db, apirone, client };
+
+  const shutdown = (sig: string) => {
+    console.log(`[System] Received ${sig}, checkpointing SQLite and shutting down...`);
+    db.close();
+    client.destroy();
+    process.exit(0);
+  };
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
 
   startWebhookServer(db, apirone, async (userId, amountCents, coin, invoiceId) => {
     try {
