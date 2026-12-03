@@ -4,6 +4,8 @@ import { allCommands } from '../commandRegistry.js';
 import { RANK_TIERS } from '../config.js';
 import { CasinoDatabase } from '../db/database.js';
 import {
+  renderBalanceCardImage,
+  renderBlackjackAnimatedDealGif,
   renderBlackjackTableImage,
   renderCoinflipImage,
   renderCrashAnimatedGif,
@@ -252,6 +254,27 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
   });
   assert.ok(slotsGif.length > 10_000, `slotsGif too small (${slotsGif.length})`);
   assert.equal(slotsGif.subarray(0, 6).toString('ascii'), 'GIF89a');
+
+  assertValidPng(renderBalanceCardImage({ username: 'xrowdevs', balanceCents: 100_00 }), 'balance');
+
+  const bjGif = renderBlackjackAnimatedDealGif({
+    playerCards: [
+      { rank: 'A', suit: 'S' },
+      { rank: 'K', suit: 'H' },
+    ],
+    dealerCards: [
+      { rank: '10', suit: 'D' },
+      { rank: '7', suit: 'C', hidden: true },
+    ],
+    playerValue: 21,
+    dealerValue: '10 + ?',
+    betCents: 50_00,
+    payoutCents: 100_00,
+    statusText: 'YOUR TURN',
+    statusColor: '#A855F7',
+  });
+  assert.ok(bjGif.length > 10_000, `bjGif too small (${bjGif.length})`);
+  assert.equal(bjGif.subarray(0, 6).toString('ascii'), 'GIF89a');
 
   const crashGif = renderCrashAnimatedGif({
     finalMultiplier: 3.45,

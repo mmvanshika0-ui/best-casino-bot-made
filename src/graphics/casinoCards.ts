@@ -164,6 +164,42 @@ export function renderRankProgressImage(params: {
   return renderSvgToPng(svgShell(width, height, badgeColor, body));
 }
 
+export function renderBalanceCardImage(params: {
+  username: string;
+  balanceCents: number;
+  avatarDataUri?: string | null;
+}): Buffer {
+  const width = 820;
+  const height = 230;
+  const initial = (params.username.trim()[0] ?? 'H').toUpperCase();
+
+  const avatarSvg = params.avatarDataUri
+    ? `
+      <defs>
+        <clipPath id="pfpClip">
+          <circle cx="110" cy="115" r="56"/>
+        </clipPath>
+      </defs>
+      <circle cx="110" cy="115" r="62" fill="#A855F7" fill-opacity="0.25" stroke="#C084FC" stroke-width="3"/>
+      <image href="${params.avatarDataUri}" x="54" y="59" width="112" height="112" clip-path="url(#pfpClip)" preserveAspectRatio="xMidYMid slice"/>
+    `
+    : `
+      <circle cx="110" cy="115" r="60" fill="#2E1065" stroke="#A855F7" stroke-width="3"/>
+      <text x="110" y="132" text-anchor="middle" fill="#FAF5FF" font-size="48" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(initial)}</text>
+    `;
+
+  const body = `
+    ${avatarSvg}
+    <text x="200" y="92" fill="#C4B5FD" font-size="16" font-weight="700" letter-spacing="1.2" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HOKAS BET • WALLET</text>
+    <text x="200" y="128" fill="#FAF5FF" font-size="34" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.username)}</text>
+    <rect x="498" y="54" width="286" height="122" rx="18" fill="#130826" fill-opacity="0.92" stroke="#A855F7" stroke-opacity="0.65" stroke-width="2"/>
+    <text x="524" y="92" fill="#C4B5FD" font-size="13" font-weight="800" letter-spacing="1" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">BALANCE</text>
+    <text x="524" y="144" fill="#22C55E" font-size="40" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.balanceCents))}</text>
+  `;
+
+  return renderSvgToPng(svgShell(width, height, '#A855F7', body));
+}
+
 export function renderProfileCardImage(params: {
   username: string;
   balanceCents: number;
@@ -217,6 +253,68 @@ export interface CardSpec {
   hidden?: boolean;
 }
 
+function buildBlackjackSvg(params: {
+  playerCards: CardSpec[];
+  dealerCards: CardSpec[];
+  playerValue: number | string;
+  dealerValue: number | string;
+  betCents: number;
+  payoutCents: number;
+  statusText: string;
+  statusColor: string;
+  slidingCard?: { card: CardSpec; x: number; y: number } | null;
+  shufflingPulse?: number;
+}): string {
+  const width = 900;
+  const height = 470;
+  const renderHand = (cards: CardSpec[], y: number) =>
+    cards.map((c, i) => drawPlayingCard(50 + i * 96, y, 86, 122, c.rank, c.suit, Boolean(c.hidden))).join('');
+
+  // Luxury stacked deck shoe on the felt
+  const pulse = params.shufflingPulse ?? 0;
+  const deckShoe = `
+    <g transform="translate(534, 134)">
+      <rect x="${4 + pulse}" y="8" width="76" height="106" rx="11" fill="#120524" stroke="#7E22CE" stroke-width="1.5"/>
+      <rect x="${2 - pulse}" y="4" width="76" height="106" rx="11" fill="#1B0933" stroke="#9333EA" stroke-width="1.5"/>
+      ${drawPlayingCard(0, 0, 76, 106, 'A', 'S', true)}
+    </g>
+  `;
+
+  const body = `
+    <defs>
+      <radialGradient id="bjFelt" cx="45%" cy="45%" r="75%">
+        <stop offset="0%" stop-color="#220D42"/>
+        <stop offset="65%" stop-color="#130628"/>
+        <stop offset="100%" stop-color="#090314"/>
+      </radialGradient>
+    </defs>
+    ${headerBar(width, 'HOKAS BET • BLACKJACK', `Wager: ${formatMoney(params.betCents)} • Pays 3:2 on Natural Blackjack`, params.statusText, params.statusColor)}
+    <rect x="34" y="104" width="${width - 68}" height="308" rx="22" fill="url(#bjFelt)" stroke="#A855F7" stroke-opacity="0.55" stroke-width="2.2"/>
+    <path d="M 60 258 Q 330 226 610 258" fill="none" stroke="#FBBF24" stroke-opacity="0.28" stroke-width="1.6" stroke-dasharray="6 5"/>
+    <text x="335" y="250" text-anchor="middle" fill="#FBBF24" fill-opacity="0.45" font-size="11" font-weight="800" letter-spacing="1.5" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">BLACKJACK PAYS 3 TO 2 • DEALER STANDS ON ALL 17s</text>
+
+    <text x="50" y="128" fill="#E9D5FF" font-size="13" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">DEALER HAND (${escapeXml(String(params.dealerValue))})</text>
+    ${renderHand(params.dealerCards, 138)}
+
+    <text x="50" y="288" fill="#E9D5FF" font-size="13" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">YOUR HAND (${escapeXml(String(params.playerValue))})</text>
+    ${renderHand(params.playerCards, 298)}
+
+    ${deckShoe}
+    ${params.slidingCard ? drawPlayingCard(params.slidingCard.x, params.slidingCard.y, 86, 122, params.slidingCard.card.rank, params.slidingCard.card.suit, Boolean(params.slidingCard.card.hidden)) : ''}
+
+    <rect x="644" y="126" width="206" height="264" rx="16" fill="#0B0418" fill-opacity="0.88" stroke="#A855F7" stroke-opacity="0.45" stroke-width="1.5"/>
+    <text x="747" y="168" text-anchor="middle" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">TOTAL WAGER</text>
+    <text x="747" y="200" text-anchor="middle" fill="#FAF5FF" font-size="25" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
+    <line x1="668" y1="226" x2="826" y2="226" stroke="#2E1065"/>
+    <text x="747" y="260" text-anchor="middle" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">PAYOUT</text>
+    <text x="747" y="296" text-anchor="middle" fill="${params.statusColor}" font-size="28" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
+    <rect x="668" y="324" width="158" height="36" rx="10" fill="${params.statusColor}" fill-opacity="0.16" stroke="${params.statusColor}" stroke-opacity="0.5"/>
+    <text x="747" y="347" text-anchor="middle" fill="${params.statusColor}" font-size="12.5" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.statusText)}</text>
+    ${footerBar(width, height, 'Provably Fair 52-Card Shoe • Royal Velvet Table', 'Blackjack 21')}
+  `;
+  return svgShell(width, height, params.statusColor, body);
+}
+
 export function renderBlackjackTableImage(params: {
   playerCards: CardSpec[];
   dealerCards: CardSpec[];
@@ -227,28 +325,78 @@ export function renderBlackjackTableImage(params: {
   statusText: string;
   statusColor: string;
 }): Buffer {
-  const width = 900;
-  const height = 470;
-  const renderHand = (cards: CardSpec[], y: number) =>
-    cards.map((c, i) => drawPlayingCard(46 + i * 96, y, 86, 122, c.rank, c.suit, Boolean(c.hidden))).join('');
+  return renderSvgToPng(buildBlackjackSvg(params));
+}
 
-  const body = `
-    ${headerBar(width, 'BLACKJACK TABLE', `Wager: ${formatMoney(params.betCents)} • Pays 3:2 on Natural Blackjack`, params.statusText, params.statusColor)}
-    <rect x="36" y="106" width="${width - 72}" height="304" rx="18" fill="#0B2922" stroke="#10B981" stroke-opacity="0.35" stroke-width="2"/>
-    <text x="52" y="132" fill="#A7F3D0" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">DEALER HAND (${escapeXml(String(params.dealerValue))})</text>
-    ${renderHand(params.dealerCards, 142)}
-    <text x="52" y="294" fill="#A7F3D0" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">YOUR HAND (${params.playerValue})</text>
-    ${renderHand(params.playerCards, 304)}
-    <rect x="640" y="134" width="204" height="248" rx="14" fill="#071713" fill-opacity="0.78" stroke="#10B981" stroke-opacity="0.3"/>
-    <text x="742" y="176" text-anchor="middle" fill="#94A3B8" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">TOTAL WAGER</text>
-    <text x="742" y="206" text-anchor="middle" fill="#F8FAFC" font-size="24" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
-    <line x1="664" y1="232" x2="820" y2="232" stroke="#1E293B"/>
-    <text x="742" y="264" text-anchor="middle" fill="#94A3B8" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">PAYOUT</text>
-    <text x="742" y="298" text-anchor="middle" fill="${params.statusColor}" font-size="26" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
-    <text x="742" y="346" text-anchor="middle" fill="#6EE7B7" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">${escapeXml(params.statusText)}</text>
-    ${footerBar(width, height, 'Dealer stands on all 17s • Provably Fair Deck', 'Blackjack 21')}
-  `;
-  return renderSvgToPng(svgShell(width, height, params.statusColor, body));
+export function renderBlackjackAnimatedDealGif(params: {
+  playerCards: CardSpec[];
+  dealerCards: CardSpec[];
+  playerValue: number | string;
+  dealerValue: number | string;
+  betCents: number;
+  payoutCents: number;
+  statusText: string;
+  statusColor: string;
+}): Buffer {
+  const shoeX = 534;
+  const shoeY = 134;
+  const p0 = params.playerCards[0];
+  const p1 = params.playerCards[1];
+  const d0 = params.dealerCards[0];
+  const d1 = params.dealerCards[1];
+
+  const svgs: string[] = [];
+  // Frames 0..2: Shuffling pulse in deck shoe
+  for (let i = 0; i < 3; i++) {
+    svgs.push(
+      buildBlackjackSvg({
+        playerCards: [],
+        dealerCards: [],
+        playerValue: '...',
+        dealerValue: '...',
+        betCents: params.betCents,
+        payoutCents: params.payoutCents,
+        statusText: 'SHUFFLING...',
+        statusColor: '#C084FC',
+        shufflingPulse: i % 2 === 0 ? 5 : -5,
+      }),
+    );
+  }
+
+  // Frames 3..6: Dealing cards sequentially from shoe -> player/dealer slots
+  const dealSteps: Array<{
+    pCards: CardSpec[];
+    dCards: CardSpec[];
+    slide: { card: CardSpec; x: number; y: number } | null;
+  }> = [
+    { pCards: [], dCards: [], slide: { card: p0, x: Math.round((shoeX + 50) / 2), y: 215 } },
+    { pCards: [p0], dCards: [], slide: { card: d0, x: Math.round((shoeX + 50) / 2), y: 138 } },
+    { pCards: [p0], dCards: [d0], slide: { card: p1, x: Math.round((shoeX + 146) / 2), y: 225 } },
+    { pCards: [p0, p1], dCards: [d0], slide: { card: d1, x: Math.round((shoeX + 146) / 2), y: 138 } },
+  ];
+
+  for (const step of dealSteps) {
+    svgs.push(
+      buildBlackjackSvg({
+        playerCards: step.pCards,
+        dealerCards: step.dCards,
+        playerValue: '...',
+        dealerValue: '...',
+        betCents: params.betCents,
+        payoutCents: params.payoutCents,
+        statusText: 'DEALING...',
+        statusColor: '#A855F7',
+        slidingCard: step.slide,
+      }),
+    );
+  }
+
+  // Final frames: cards landed cleanly
+  for (let k = 0; k < 2; k++) {
+    svgs.push(buildBlackjackSvg(params));
+  }
+
+  return renderSvgFramesToGif(svgs, 720, 376, 110, -1);
 }
 
 export function renderMinesBoardImage(params: {
@@ -901,22 +1049,40 @@ export function renderHiloImage(params: {
   payoutCents: number;
   status: 'active' | 'won' | 'lost';
 }): Buffer {
-  const width = 880;
-  const height = 400;
-  const accent = params.status === 'lost' ? '#F43F5E' : params.status === 'won' ? '#22C55E' : '#38BDF8';
+  const width = 900;
+  const height = 420;
+  const accent = params.status === 'lost' ? '#F43F5E' : params.status === 'won' ? '#22C55E' : '#A855F7';
+  const rankMap: Record<string, number> = { A: 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, '10': 10, J: 11, Q: 12, K: 13 };
+  const val = rankMap[params.currentCard.rank] ?? 7;
+  const hiChance = ((Math.max(0, 13 - val) / 12) * 100).toFixed(0);
+  const loChance = ((Math.max(0, val - 1) / 12) * 100).toFixed(0);
 
   const body = `
-    ${headerBar(width, 'HI-LO CARD STREAK', `Wager: ${formatMoney(params.betCents)} • Streak: ${params.streak}`, params.status === 'lost' ? 'WRONG GUESS' : params.status === 'won' ? 'CASHED OUT' : `${params.multiplier.toFixed(2)}x LIVE`, accent)}
-    ${params.previousCard ? drawPlayingCard(64, 134, 118, 172, params.previousCard.rank, params.previousCard.suit) : ''}
-    ${params.previousCard ? '<text x="206" y="228" fill="#64748B" font-size="28" font-weight="800" font-family="Segoe UI, Arial, sans-serif">→</text>' : ''}
-    ${drawPlayingCard(params.previousCard ? 242 : 120, 124, 132, 192, params.currentCard.rank, params.currentCard.suit)}
+    <defs>
+      <radialGradient id="hiloFelt" cx="35%" cy="50%" r="75%">
+        <stop offset="0%" stop-color="#220D42"/>
+        <stop offset="100%" stop-color="#0A0416"/>
+      </radialGradient>
+    </defs>
+    ${headerBar(width, 'HOKAS BET • HI-LO STREAK', `Wager: ${formatMoney(params.betCents)} • Streak: ${params.streak}`, params.status === 'lost' ? 'WRONG GUESS' : params.status === 'won' ? 'CASHED OUT' : `${params.multiplier.toFixed(2)}x LIVE`, accent)}
+    <rect x="36" y="108" width="440" height="248" rx="18" fill="url(#hiloFelt)" stroke="#A855F7" stroke-opacity="0.45" stroke-width="2"/>
+    ${params.previousCard ? drawPlayingCard(62, 146, 114, 166, params.previousCard.rank, params.previousCard.suit) : drawPlayingCard(62, 146, 114, 166, 'A', 'S', true)}
+    <circle cx="212" cy="229" r="20" fill="#2E1065" stroke="#A855F7" stroke-width="1.8"/>
+    <text x="212" y="236" text-anchor="middle" fill="#E9D5FF" font-size="22" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">→</text>
+    ${drawPlayingCard(252, 134, 136, 196, params.currentCard.rank, params.currentCard.suit)}
+    <text x="119" y="338" text-anchor="middle" fill="#A78BFA" font-size="11.5" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.previousCard ? 'PREVIOUS' : 'DECK SHOE'}</text>
+    <text x="320" y="346" text-anchor="middle" fill="#FAF5FF" font-size="12" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">ACTIVE CARD</text>
 
-    <rect x="430" y="124" width="410" height="202" rx="16" fill="#111A2E" stroke="#1E293B"/>
-    <text x="458" y="166" fill="#94A3B8" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">CURRENT MULTIPLIER</text>
-    <text x="458" y="212" fill="${accent}" font-size="42" font-weight="900" font-family="Segoe UI, Arial, sans-serif">${params.multiplier.toFixed(2)}x</text>
-    <text x="458" y="258" fill="#94A3B8" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">CASH-OUT PAYOUT</text>
-    <text x="458" y="294" fill="#22C55E" font-size="26" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
-    ${footerBar(width, height, 'Ace is low (1), King is high (13) • Ties push', `Streak: ${params.streak}`)}
+    <rect x="498" y="108" width="366" height="248" rx="18" fill="#100622" stroke="#2E1065" stroke-width="1.8"/>
+    <text x="526" y="148" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">CURRENT MULTIPLIER</text>
+    <text x="526" y="196" fill="${accent}" font-size="46" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.multiplier.toFixed(2)}x</text>
+    <text x="526" y="238" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">CASH-OUT VALUE</text>
+    <text x="526" y="274" fill="#22C55E" font-size="28" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
+    <rect x="526" y="296" width="148" height="38" rx="10" fill="#1E0B36" stroke="#A855F7" stroke-opacity="0.5"/>
+    <text x="600" y="320" text-anchor="middle" fill="#E9D5FF" font-size="13" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HIGHER: ${hiChance}%</text>
+    <rect x="688" y="296" width="148" height="38" rx="10" fill="#1E0B36" stroke="#A855F7" stroke-opacity="0.5"/>
+    <text x="762" y="320" text-anchor="middle" fill="#E9D5FF" font-size="13" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">LOWER: ${loChance}%</text>
+    ${footerBar(width, height, 'Ace is low (1), King is high (13) • Ties push safely', `Streak: ${params.streak}`)}
   `;
   return renderSvgToPng(svgShell(width, height, accent, body));
 }

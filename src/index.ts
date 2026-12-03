@@ -1,6 +1,7 @@
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { allCommands } from './commandRegistry.js';
 import { handleRankClaimButton } from './commands/rankHelper.js';
+import { handleReplayButton } from './commands/replayHelper.js';
 import { config, formatMoney } from './config.js';
 import { CasinoDatabase } from './db/database.js';
 import { deploySlashCommands } from './deploy-commands.js';
@@ -69,8 +70,12 @@ async function main(): Promise<void> {
         return;
       }
 
-      if (interaction.isButton() && interaction.customId.startsWith('claim_rank:')) {
-        await handleRankClaimButton(interaction, ctx);
+      if (interaction.isButton()) {
+        if (interaction.customId.startsWith('claim_rank:')) {
+          await handleRankClaimButton(interaction, ctx);
+        } else if (interaction.customId.startsWith('rp:')) {
+          await handleReplayButton(interaction, ctx, commandMap);
+        }
       }
     } catch (err) {
       console.error('[Interaction Error]', err);

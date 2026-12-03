@@ -10,6 +10,7 @@ import {
 } from 'discord.js';
 import { formatMoney, parseAmountCents } from '../config.js';
 import {
+  renderBlackjackAnimatedDealGif,
   renderBlackjackTableImage,
   renderCrashAnimatedGif,
   renderCrashGraphImage,
@@ -20,7 +21,7 @@ import {
 } from '../graphics/casinoCards.js';
 import { deriveFloat, fairShuffle } from '../services/fairness.js';
 import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
-import { checkGameAllowed, formatRankUnlockNotice, getRankClaimComponents } from './gameHelpers.js';
+import { checkGameAllowed, formatRankUnlockNotice, getEndGameComponents } from './gameHelpers.js';
 
 const SUITS: Array<'S' | 'H' | 'D' | 'C'> = ['S', 'H', 'D', 'C'];
 const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
@@ -146,7 +147,11 @@ export const blackjackCommand: CommandModule = {
       await replyTarget.edit({
         embeds: [embed],
         files: [att],
-        components: getRankClaimComponents(settled.newlyEligibleRanks, interaction.user.id),
+        components: getEndGameComponents(settled.newlyEligibleRanks, {
+          userId: interaction.user.id,
+          game: 'blackjack',
+          betCents,
+        }),
       });
     };
 
@@ -162,20 +167,32 @@ export const blackjackCommand: CommandModule = {
       return;
     }
 
-    const renderLive = () => {
+    const renderLive = (isInitialDeal = false) => {
       const pVal = evalBlackjack(player).total;
       const shownDealer: CardSpec[] = [dealer[0], { ...dealer[1], hidden: true }];
       const dUp = evalBlackjack([dealer[0]]).total;
-      const png = renderBlackjackTableImage({
-        playerCards: player,
-        dealerCards: shownDealer,
-        playerValue: pVal,
-        dealerValue: `${dUp} + ?`,
-        betCents: currentBet,
-        payoutCents: currentBet * 2,
-        statusText: 'YOUR TURN',
-        statusColor: '#38BDF8',
-      });
+      const fileBuf = isInitialDeal
+        ? renderBlackjackAnimatedDealGif({
+            playerCards: player,
+            dealerCards: shownDealer,
+            playerValue: pVal,
+            dealerValue: `${dUp} + ?`,
+            betCents: currentBet,
+            payoutCents: currentBet * 2,
+            statusText: 'YOUR TURN',
+            statusColor: '#A855F7',
+          })
+        : renderBlackjackTableImage({
+            playerCards: player,
+            dealerCards: shownDealer,
+            playerValue: pVal,
+            dealerValue: `${dUp} + ?`,
+            betCents: currentBet,
+            payoutCents: currentBet * 2,
+            statusText: 'YOUR TURN',
+            statusColor: '#A855F7',
+          });
+      const fileName = isInitialDeal ? 'blackjack_deal.gif' : 'blackjack.png';
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId('bj_hit').setLabel('Hit').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId('bj_stand').setLabel('Stand').setStyle(ButtonStyle.Success),
@@ -186,13 +203,13 @@ export const blackjackCommand: CommandModule = {
           .setDisabled(player.length > 2),
       );
       return {
-        embeds: [new EmbedBuilder().setColor(0x38bdf8).setTitle('Blackjack').setImage('attachment://blackjack.png')],
-        files: [new AttachmentBuilder(png, { name: 'blackjack.png' })],
+        embeds: [new EmbedBuilder().setColor(0xa855f7).setTitle('Blackjack').setImage(`attachment://${fileName}`)],
+        files: [new AttachmentBuilder(fileBuf, { name: fileName })],
         components: [row],
       };
     };
 
-    const msg = await interaction.reply({ ...renderLive(), fetchReply: true });
+    const msg = await interaction.reply({ ...renderLive(true), fetchReply: true });
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
 
     const resolveDealer = async () => {
@@ -354,7 +371,15 @@ export const minesCommand: CommandModule = {
       payload.embeds[0].setDescription(
         `${boomIndex !== null ? `Hit a mine on Tile #${boomIndex + 1}!` : `Cashed out **${formatMoney(payoutCents)}** (${mult}x)!`}\nBalance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
       );
-      await msg.edit({ ...payload, components: getRankClaimComponents(settled.newlyEligibleRanks, interaction.user.id) });
+      await msg.edit({
+        ...payload,
+        components: getEndGameComponents(settled.newlyEligibleRanks, {
+          userId: interaction.user.id,
+          game: 'mines',
+          betCents,
+          params: { mines: minesCount },
+        }),
+      });
     };
 
     collector.on('collect', async (comp) => {
@@ -494,7 +519,15 @@ export const crashCommand: CommandModule = {
       payload.embeds[0].setDescription(
         `${cashed ? `Cashed out at **${mult.toFixed(2)}x** for **${formatMoney(payoutCents)}**!` : `Crashed at **${crashPoint.toFixed(2)}x**!`}\nBalance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
       );
-      await msg.edit({ ...payload, components: getRankClaimComponents(settled.newlyEligibleRanks, interaction.user.id) });
+      await msg.edit({
+        ...payload,
+        components: getEndGameComponents(settled.newlyEligibleRanks, {
+          userId: interaction.user.id,
+          game: 'crash',
+          betCents,
+          params: autoCashout ? { auto_cashout: autoCashout } : undefined,
+        }),
+      });
     };
 
     collector.on('collect', async (btn) => {
@@ -615,7 +648,14 @@ export const hiloCommand: CommandModule = {
       payload.embeds[0].setDescription(
         `${won ? `Cashed out **${formatMoney(payoutCents)}** (${finalMult.toFixed(2)}x)!` : `Wrong guess on **${current.rank}**!`}\nBalance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
       );
-      await msg.edit({ ...payload, components: getRankClaimComponents(settled.newlyEligibleRanks, interaction.user.id) });
+      await msg.edit({
+        ...payload,
+        components: getEndGameComponents(settled.newlyEligibleRanks, {
+          userId: interaction.user.id,
+          game: 'hilo',
+          betCents,
+        }),
+      });
     };
 
     collector.on('collect', async (btn) => {
@@ -771,7 +811,15 @@ export const towersCommand: CommandModule = {
       payload.embeds[0].setDescription(
         `${busted ? `Hit a bomb on Floor ${currentFloor + 1}!` : `Climbed to **${mult.toFixed(2)}x** for **${formatMoney(payoutCents)}**!`}\nBalance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
       );
-      await msg.edit({ ...payload, components: getRankClaimComponents(settled.newlyEligibleRanks, interaction.user.id) });
+      await msg.edit({
+        ...payload,
+        components: getEndGameComponents(settled.newlyEligibleRanks, {
+          userId: interaction.user.id,
+          game: 'towers',
+          betCents,
+          params: { difficulty: diff },
+        }),
+      });
     };
 
     collector.on('collect', async (btn) => {
@@ -870,7 +918,12 @@ export const rpsCommand: CommandModule = {
               `You: **${move.toUpperCase()}** vs House: **${botMove.toUpperCase()}**\nPayout: **${formatMoney(payoutCents)}** • Balance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
             ),
         ],
-        components: getRankClaimComponents(settled.newlyEligibleRanks, interaction.user.id),
+        components: getEndGameComponents(settled.newlyEligibleRanks, {
+          userId: interaction.user.id,
+          game: 'rps',
+          betCents,
+          params: { move },
+        }),
       });
     });
   },

@@ -11,7 +11,7 @@ import {
 } from '../graphics/casinoCards.js';
 import { deriveFloat, deriveFloats, deriveInt, fairShuffle } from '../services/fairness.js';
 import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
-import { checkGameAllowed, formatRankUnlockNotice, getRankClaimComponents } from './gameHelpers.js';
+import { checkGameAllowed, formatRankUnlockNotice, getEndGameComponents } from './gameHelpers.js';
 
 const RED_NUMBERS = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
 
@@ -78,6 +78,7 @@ async function runSimpleGame(
     description: string;
     color: number;
     details?: unknown;
+    replayParams?: Record<string, string | number>;
   },
 ): Promise<void> {
   const disabled = checkGameAllowed(ctx, game);
@@ -129,7 +130,12 @@ async function runSimpleGame(
     await interaction.reply({
       embeds: [embed],
       files: [attachment],
-      components: getRankClaimComponents(settled.newlyEligibleRanks, interaction.user.id),
+      components: getEndGameComponents(settled.newlyEligibleRanks, {
+        userId: interaction.user.id,
+        game,
+        betCents,
+        params: res.replayParams,
+      }),
     });
   });
 }
@@ -164,6 +170,7 @@ export const coinflipCommand: CommandModule = {
         description: won ? `You won **${formatMoney(payoutCents)}**!` : `Landed on **${result.toUpperCase()}**. Better luck next flip!`,
         color: won ? 0x22c55e : 0xf43f5e,
         details: { choice, result },
+        replayParams: { side: choice },
       };
     });
   },
@@ -205,6 +212,7 @@ export const diceCommand: CommandModule = {
           : `Missed ${direction} ${target} (rolled **${roll.toFixed(2)}**).`,
         color: won ? 0x22c55e : 0xf43f5e,
         details: { roll, target, direction },
+        replayParams: { direction, target },
       };
     });
   },
@@ -308,6 +316,7 @@ export const rouletteCommand: CommandModule = {
         description: won ? `Hit **${choice.toUpperCase()}** for **${formatMoney(payoutCents)}** (${mult}x)!` : `Ball landed on **${number} ${color}**.`,
         color: won ? 0x22c55e : 0xf43f5e,
         details: { number, color, choice },
+        replayParams: { choice },
       };
     });
   },
@@ -348,6 +357,7 @@ export const plinkoCommand: CommandModule = {
         description: `Ball landed in bucket **${mult}x** for **${formatMoney(payoutCents)}**!`,
         color: mult >= 1 ? 0x22c55e : 0xf43f5e,
         details: { rows, risk, bucketIndex, mult },
+        replayParams: { risk, rows },
       };
     });
   },
@@ -378,6 +388,7 @@ export const limboCommand: CommandModule = {
         description: won ? `Hit target **${target.toFixed(2)}x** for **${formatMoney(payoutCents)}**!` : `Rolled **${rolled.toFixed(2)}x** (needed ${target.toFixed(2)}x).`,
         color: won ? 0x22c55e : 0xf43f5e,
         details: { target, rolled },
+        replayParams: { target },
       };
     });
   },
@@ -423,6 +434,7 @@ export const kenoCommand: CommandModule = {
         description: won ? `Matched **${hits}** numbers for **${formatMoney(payoutCents)}** (${mult}x)!` : `Matched ${hits} of ${picks.length} picks.`,
         color: won ? 0x22c55e : 0xf43f5e,
         details: { picks, drawn, hits },
+        replayParams: { numbers: picks.join(',') },
       };
     });
   },

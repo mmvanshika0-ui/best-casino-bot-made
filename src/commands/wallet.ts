@@ -14,7 +14,7 @@ import {
 } from 'discord.js';
 import { COIN_CATALOG, config, formatMoney, parseAmountCents } from '../config.js';
 import type { DepositRecord, WithdrawalRecord } from '../db/database.js';
-import { renderHouseBalanceImage, renderProfileCardImage } from '../graphics/casinoCards.js';
+import { renderBalanceCardImage, renderHouseBalanceImage, renderProfileCardImage } from '../graphics/casinoCards.js';
 import type { BotContext, CommandModule } from '../types.js';
 
 const coinChoices = config.supportedCoins.map((c) => ({
@@ -22,33 +22,39 @@ const coinChoices = config.supportedCoins.map((c) => ({
   value: c,
 }));
 
+async function fetchAvatarDataUri(user: User): Promise<string | null> {
+  try {
+    const url = user.displayAvatarURL({ extension: 'png', size: 256 });
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 3000);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return `data:image/png;base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
 export const balanceCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('balance')
-    .setDescription('View your (or another user\'s) chip balance, vault, and wager stats')
+    .setDescription('View your (or another user\'s) chip balance')
     .addUserOption((opt) => opt.setName('user').setDescription('Player to inspect')),
   async execute(interaction, ctx) {
     const target = interaction.options.getUser('user') ?? interaction.user;
     const user = ctx.db.getOrCreateUser(target.id, target.username);
-    const rank = ctx.db.getCurrentRank(user.wagered_cents);
+    const avatarDataUri = await fetchAvatarDataUri(target);
 
-    const png = renderProfileCardImage({
+    const png = renderBalanceCardImage({
       username: target.username,
       balanceCents: user.balance_cents,
-      vaultCents: user.vault_cents,
-      wageredCents: user.wagered_cents,
-      wonCents: user.won_cents,
-      rakebackCents: user.rakeback_cents,
-      rankName: rank?.name ?? 'Unranked',
-      rankColor: rank?.color ?? '#38BDF8',
+      avatarDataUri,
     });
 
     const attachment = new AttachmentBuilder(png, { name: 'balance.png' });
-    const embed = new EmbedBuilder()
-      .setColor((rank?.color ?? '#38BDF8') as `#${string}`)
-      .setTitle(`${target.username}'s Casino Wallet`)
-      .setImage('attachment://balance.png')
-      .setFooter({ text: `Playthrough Remaining: ${formatMoney(user.wager_req_cents)}` });
+    const embed = new EmbedBuilder().setColor(0xa855f7).setImage('attachment://balance.png');
 
     await interaction.reply({ embeds: [embed], files: [attachment] });
   },
