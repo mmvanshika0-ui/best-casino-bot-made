@@ -1,5 +1,17 @@
 import crypto from 'node:crypto';
-import { AttachmentBuilder, EmbedBuilder, SlashCommandBuilder } from 'discord.js';
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ComponentType,
+  EmbedBuilder,
+  ModalBuilder,
+  SlashCommandBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  type User,
+} from 'discord.js';
 import { COIN_CATALOG, config, formatMoney, parseAmountCents } from '../config.js';
 import type { DepositRecord, WithdrawalRecord } from '../db/database.js';
 import { renderHouseBalanceImage, renderProfileCardImage } from '../graphics/casinoCards.js';
@@ -113,40 +125,208 @@ export const housebalCommand: CommandModule = {
   },
 };
 
+function buildCoinPickerRows(prefix: string): ActionRowBuilder<ButtonBuilder>[] {
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+  for (let i = 0; i < config.supportedCoins.length; i += 4) {
+    const chunk = config.supportedCoins.slice(i, i + 4);
+    const row = new ActionRowBuilder<ButtonBuilder>();
+    for (const c of chunk) {
+      const meta = COIN_CATALOG[c];
+      const label = meta.network === meta.name ? meta.symbol : `${meta.symbol} (${meta.network})`;
+      row.addComponents(new ButtonBuilder().setCustomId(`${prefix}:${c}`).setLabel(label).setStyle(ButtonStyle.Primary));
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+async function sendDmWithJumpButton(
+  user: User,
+  dmEmbed: EmbedBuilder,
+  buttonLabel: string,
+): Promise<ActionRowBuilder<ButtonBuilder>> {
+  let dmUrl: string;
+  try {
+    const dmMsg = await user.send({ embeds: [dmEmbed] });
+    dmUrl = dmMsg.url;
+  } catch {
+    throw new Error(
+      'I could not send you a DM. Please enable **Direct Messages from server members** in your Discord Privacy Settings and try again.',
+    );
+  }
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setLabel(buttonLabel).setStyle(ButtonStyle.Link).setURL(dmUrl),
+  );
+}
+
+async function executeDepositToDm(
+  user: User,
+  coin: string,
+  amountCents: number,
+  ctx: BotContext,
+): Promise<{ serverEmbed: EmbedBuilder; components: ActionRowBuilder<ButtonBuilder>[] }> {
+  const invoice = await ctx.apirone.createDepositInvoice(ctx.db, user.id, coin, amountCents);
+  const meta = COIN_CATALOG[coin];
+
+  const dmEmbed = new EmbedBuilder()
+    .setColor(0x38bdf8)
+    .setTitle(`HOKAS BET • Deposit ${meta.symbol} (${meta.network})`)
+    .setDescription(
+      [
+        `Send **${invoice.cryptoAmount} ${meta.symbol}** (${formatMoney(invoice.amountCents)}) to the address below.`,
+        'Your balance credits **automatically** once Apirone confirms the transaction.',
+        '',
+        `**Invoice ID:** \`${invoice.invoiceId}\``,
+        `**Address:** \`${invoice.address}\``,
+        `**Payment Link:** [Open Apirone Checkout](${invoice.invoiceUrl})`,
+        invoice.sandbox
+          ? `\n*Sandbox Mode Active: Admins can run \`.admin credit-invoice ${invoice.invoiceId}\` to test auto-crediting.*`
+          : '',
+      ].join('\n'),
+    )
+    .setFooter({ text: `Playthrough requirement: ${config.playthroughMultiplier}x deposit before withdrawal` });
+
+  const dmRow = await sendDmWithJumpButton(user, dmEmbed, 'Open Deposit in DMs');
+  const serverEmbed = new EmbedBuilder()
+    .setColor(0x22c55e)
+    .setTitle(`Deposit Invoice Sent to DMs • ${meta.symbol}`)
+    .setDescription(
+      `<@${user.id}>, your **${formatMoney(invoice.amountCents)} ${meta.symbol} (${meta.network})** deposit instructions were sent to your DMs.\nClick the button below to jump straight to your DM message!`,
+    );
+
+  return { serverEmbed, components: [dmRow] };
+}
+
+async function executeWithdrawToDm(
+  user: User,
+  coin: string,
+  amountCents: number,
+  address: string,
+  ctx: BotContext,
+): Promise<{ serverEmbed: EmbedBuilder; components: ActionRowBuilder<ButtonBuilder>[] }> {
+  if (!ctx.apirone.isValidAddress(coin, address)) {
+    throw new Error(`That does not look like a valid **${COIN_CATALOG[coin].name} (${COIN_CATALOG[coin].network})** address.`);
+  }
+
+  return await ctx.db.withUserLock(user.id, async () => {
+    const record = ctx.db.getOrCreateUser(user.id, user.username);
+    if (record.frozen) {
+      throw new Error(`Account frozen: ${record.freeze_reason ?? 'Contact support.'}`);
+    }
+    if (record.wager_req_cents > 0) {
+      throw new Error(`You still have **${formatMoney(record.wager_req_cents)}** in playthrough requirement before withdrawing.`);
+    }
+    if (record.balance_cents < amountCents) {
+      throw new Error(`Insufficient balance. Available: **${formatMoney(record.balance_cents)}**.`);
+    }
+
+    const userDaily = ctx.db.getUserDailyWithdrawTotalCents(user.id);
+    if (userDaily + amountCents > config.userDailyWithdrawLimitCents) {
+      throw new Error(`Exceeds 24h personal withdrawal limit (${formatMoney(config.userDailyWithdrawLimitCents)}).`);
+    }
+
+    const globalDaily = ctx.db.getGlobalDailyWithdrawTotalCents();
+    if (globalDaily + amountCents > config.globalDailyWithdrawLimitCents) {
+      throw new Error('Global daily withdrawal cap reached. Please try again later or contact an admin.');
+    }
+
+    const house = await ctx.apirone.getHouseBalances(ctx.db);
+    const coinLiquidity = house.coins.find((c) => c.coin === coin);
+    if (!coinLiquidity || coinLiquidity.usdValueCents < amountCents) {
+      throw new Error(`Insufficient house liquidity in **${coin.toUpperCase()}**. Run \`.hb\` / \`/housebal\` to see available coins.`);
+    }
+
+    const prices = await ctx.apirone.getPricesUsd();
+    const cryptoAmount = (amountCents / 100 / (prices[coin] ?? 1)).toFixed(Math.min(COIN_CATALOG[coin].decimals, 6));
+    const withdrawId = `WD-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const isAuto = amountCents <= config.autoWithdrawMaxCents;
+    const now = Date.now();
+
+    ctx.db.transaction(() => {
+      ctx.db.adjustBalance(user.id, -amountCents, 'withdraw', `Withdraw ${withdrawId} (${coin})`);
+      ctx.db.db
+        .prepare(
+          `INSERT INTO withdrawals (id, user_id, coin, amount_cents, crypto_amount, address, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(withdrawId, user.id, coin, amountCents, cryptoAmount, address, isAuto ? 'processing' : 'pending_approval', now, now);
+    });
+
+    if (!isAuto) {
+      const dmEmbed = new EmbedBuilder()
+        .setColor(0xfbbf24)
+        .setTitle(`HOKAS BET • Withdrawal Queued (${withdrawId})`)
+        .setDescription(
+          [
+            `**Amount:** ${formatMoney(amountCents)} (${cryptoAmount} ${COIN_CATALOG[coin].symbol})`,
+            `**Address:** \`${address}\``,
+            `**Status:** Pending Admin Approval (over auto-payout limit of ${formatMoney(config.autoWithdrawMaxCents)})`,
+          ].join('\n'),
+        );
+      const dmRow = await sendDmWithJumpButton(user, dmEmbed, 'Open Withdrawal in DMs');
+      const serverEmbed = new EmbedBuilder()
+        .setColor(0xfbbf24)
+        .setTitle('Withdrawal Queued • Check Your DMs')
+        .setDescription(`<@${user.id}>, your withdrawal receipt (\`${withdrawId}\`) was sent to your DMs.`);
+      return { serverEmbed, components: [dmRow] };
+    }
+
+    const transfer = await ctx.apirone.sendWithdrawal(coin, address, amountCents, ctx.db);
+    if (!transfer.ok) {
+      ctx.db.transaction(() => {
+        ctx.db.db
+          .prepare('UPDATE withdrawals SET status = ?, note = ?, updated_at = ? WHERE id = ?')
+          .run('failed', transfer.error ?? 'Transfer failed', Date.now(), withdrawId);
+        ctx.db.adjustBalance(user.id, amountCents, 'withdraw_refund', `Refund failed withdraw ${withdrawId}`);
+      });
+      throw new Error(`Withdrawal failed and your chips were refunded: ${transfer.error}`);
+    }
+
+    ctx.db.transaction(() => {
+      ctx.db.db
+        .prepare('UPDATE withdrawals SET status = ?, tx_hash = ?, updated_at = ? WHERE id = ?')
+        .run('completed', transfer.txHash, Date.now(), withdrawId);
+      ctx.db.db
+        .prepare('UPDATE users SET withdrawn_cents = withdrawn_cents + ? WHERE user_id = ?')
+        .run(amountCents, user.id);
+    });
+
+    const dmEmbed = new EmbedBuilder()
+      .setColor(0x22c55e)
+      .setTitle('HOKAS BET • Instant Withdrawal Sent')
+      .setDescription(
+        [
+          `**ID:** \`${withdrawId}\``,
+          `**Amount:** ${formatMoney(amountCents)} (${cryptoAmount} ${COIN_CATALOG[coin].symbol})`,
+          `**Address:** \`${address}\``,
+          `**TX Hash:** \`${transfer.txHash ?? 'Pending'}\``,
+        ].join('\n'),
+      );
+    const dmRow = await sendDmWithJumpButton(user, dmEmbed, 'Open Withdrawal in DMs');
+    const serverEmbed = new EmbedBuilder()
+      .setColor(0x22c55e)
+      .setTitle(`Withdrawal Sent to DMs • ${COIN_CATALOG[coin].symbol}`)
+      .setDescription(
+        `<@${user.id}>, your **${formatMoney(amountCents)}** payout confirmation was sent to your DMs.\nClick the button below to jump directly to your DM receipt!`,
+      );
+    return { serverEmbed, components: [dmRow] };
+  });
+}
+
 export const depositCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('deposit')
-    .setDescription('Create an instant Apirone crypto deposit invoice')
+    .setDescription('Create an instant Apirone crypto deposit invoice (interactive or direct)')
     .addStringOption((opt) =>
       opt
         .setName('coin')
         .setDescription('Cryptocurrency / network')
-        .setRequired(true)
         .addChoices(...coinChoices),
     )
-    .addNumberOption((opt) =>
-      opt.setName('amount').setDescription('Amount in USD to deposit').setRequired(true).setMinValue(0.5),
-    ),
+    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in USD to deposit').setMinValue(0.5)),
   async execute(interaction, ctx) {
     if (!ctx.db.areDepositsEnabled()) {
       await interaction.reply({ content: 'Crypto deposits are temporarily paused by admins.', ephemeral: true });
-      return;
-    }
-
-    const coin = interaction.options.getString('coin', true).toLowerCase();
-    if (!COIN_CATALOG[coin]) {
-      await interaction.reply({
-        content: `Unsupported coin \`${coin}\`. Supported coins: ${config.supportedCoins.map((c) => `\`${c}\``).join(', ')}`,
-        ephemeral: true,
-      });
-      return;
-    }
-    const amountCents = parseAmountCents(interaction.options.getNumber('amount', true));
-    if (!amountCents || amountCents < config.minDepositCents) {
-      await interaction.reply({
-        content: `Minimum deposit is **${formatMoney(config.minDepositCents)}**.`,
-        ephemeral: true,
-      });
       return;
     }
 
@@ -156,29 +336,117 @@ export const depositCommand: CommandModule = {
       return;
     }
 
-    await interaction.deferReply({ ephemeral: true });
-    const invoice = await ctx.apirone.createDepositInvoice(ctx.db, interaction.user.id, coin, amountCents);
-    const meta = COIN_CATALOG[coin];
+    const coinArg = interaction.options.getString('coin')?.toLowerCase() ?? null;
+    const amountRaw = interaction.options.getNumber('amount');
 
-    const embed = new EmbedBuilder()
+    if (coinArg && !COIN_CATALOG[coinArg]) {
+      await interaction.reply({
+        content: `Unsupported coin \`${coinArg}\`. Supported coins: ${config.supportedCoins.map((c) => `\`${c}\``).join(', ')}`,
+        ephemeral: true,
+      });
+      return;
+    }
+
+    // Direct mode if both coin and amount were provided
+    if (coinArg && amountRaw !== null) {
+      const amountCents = parseAmountCents(amountRaw);
+      if (!amountCents || amountCents < config.minDepositCents) {
+        await interaction.reply({ content: `Minimum deposit is **${formatMoney(config.minDepositCents)}**.`, ephemeral: true });
+        return;
+      }
+      await interaction.deferReply();
+      const { serverEmbed, components } = await executeDepositToDm(interaction.user, coinArg, amountCents, ctx);
+      await interaction.editReply({ embeds: [serverEmbed], components });
+      return;
+    }
+
+    // Interactive Deposit UI with crypto selection buttons
+    const prices = await ctx.apirone.getPricesUsd();
+    const rateLines = config.supportedCoins
+      .map((c) => `• **${COIN_CATALOG[c].symbol} (${COIN_CATALOG[c].network})** — \`$${(prices[c] ?? 1).toLocaleString('en-US', { maximumFractionDigits: 4 })}\``)
+      .join('\n');
+
+    const pickerEmbed = new EmbedBuilder()
       .setColor(0x38bdf8)
-      .setTitle(`Crypto Deposit • ${meta.symbol} (${meta.network})`)
+      .setTitle('HOKAS BET • Select Deposit Cryptocurrency')
       .setDescription(
         [
-          `Send **${invoice.cryptoAmount} ${meta.symbol}** (${formatMoney(invoice.amountCents)}) to the address below.`,
-          'Your balance credits **automatically** once Apirone confirms the transaction.',
+          `Choose a coin below to receive your instant Apirone deposit address in **DMs**.`,
+          `Minimum Deposit: **${formatMoney(config.minDepositCents)}**`,
           '',
-          `**Invoice ID:** \`${invoice.invoiceId}\``,
-          `**Address:** \`${invoice.address}\``,
-          `**Payment Link:** [Open Apirone Checkout](${invoice.invoiceUrl})`,
-          invoice.sandbox
-            ? '\n*Sandbox Mode Active: Admins can run `/admin credit-invoice ' + invoice.invoiceId + '` to test auto-crediting.*'
-            : '',
+          rateLines,
         ].join('\n'),
       )
-      .setFooter({ text: `Playthrough requirement: ${config.playthroughMultiplier}x deposit before withdrawal` });
+      .setFooter({ text: 'HOKAS BET • Instant Crypto Cashier' });
 
-    await interaction.editReply({ embeds: [embed] });
+    const msg = await interaction.reply({
+      embeds: [pickerEmbed],
+      components: buildCoinPickerRows(`dep_coin_${interaction.id}`),
+      fetchReply: true,
+    });
+
+    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
+    collector.on('collect', async (btn) => {
+      if (btn.user.id !== interaction.user.id) {
+        await btn.reply({ content: 'Run `.depo` or `/deposit` to start your own deposit.', ephemeral: true });
+        return;
+      }
+
+      const selectedCoin = btn.customId.split(':').pop()!;
+      if (amountRaw !== null) {
+        const amountCents = parseAmountCents(amountRaw);
+        if (!amountCents || amountCents < config.minDepositCents) {
+          await btn.reply({ content: `Minimum deposit is **${formatMoney(config.minDepositCents)}**.`, ephemeral: true });
+          return;
+        }
+        collector.stop('done');
+        await btn.deferUpdate();
+        try {
+          const { serverEmbed, components } = await executeDepositToDm(interaction.user, selectedCoin, amountCents, ctx);
+          await msg.edit({ embeds: [serverEmbed], components });
+        } catch (err) {
+          await msg.edit({ content: err instanceof Error ? err.message : 'Deposit failed.', embeds: [], components: [] });
+        }
+        return;
+      }
+
+      const modalId = `dep_modal_${btn.id}`;
+      const modal = new ModalBuilder().setCustomId(modalId).setTitle(`Deposit ${COIN_CATALOG[selectedCoin].symbol}`);
+      const amtInput = new TextInputBuilder()
+        .setCustomId('usd_amount')
+        .setLabel(`Amount in USD (Min ${formatMoney(config.minDepositCents)})`)
+        .setPlaceholder('10')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true);
+      modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(amtInput));
+      await btn.showModal(modal);
+
+      try {
+        const submit = await btn.awaitModalSubmit({
+          time: 60_000,
+          filter: (m) => m.customId === modalId && m.user.id === interaction.user.id,
+        });
+        const amtNum = Number(submit.fields.getTextInputValue('usd_amount').replace(/^\$/, '').trim());
+        const amountCents = parseAmountCents(amtNum);
+        if (!amountCents || amountCents < config.minDepositCents) {
+          await submit.reply({ content: `Minimum deposit is **${formatMoney(config.minDepositCents)}**.`, ephemeral: true });
+          return;
+        }
+        collector.stop('done');
+        await submit.deferReply({ ephemeral: true });
+        const { serverEmbed, components } = await executeDepositToDm(interaction.user, selectedCoin, amountCents, ctx);
+        await msg.edit({ embeds: [serverEmbed], components });
+        await submit.editReply({ content: 'Deposit details sent to your DMs!', components });
+      } catch {
+        // Modal timed out or failed silently
+      }
+    });
+
+    collector.on('end', async (_, reason) => {
+      if (reason === 'time') {
+        await msg.edit({ components: [] }).catch(() => {});
+      }
+    });
   },
 };
 
@@ -204,146 +472,119 @@ export const depositStatusCommand: CommandModule = {
 export const withdrawCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('withdraw')
-    .setDescription('Withdraw chips to cryptocurrency via Apirone')
+    .setDescription('Withdraw chips to cryptocurrency via Apirone (interactive or direct)')
     .addStringOption((opt) =>
       opt
         .setName('coin')
         .setDescription('Cryptocurrency / network')
-        .setRequired(true)
         .addChoices(...coinChoices),
     )
-    .addNumberOption((opt) =>
-      opt.setName('amount').setDescription('Amount in USD to withdraw').setRequired(true).setMinValue(1),
-    )
-    .addStringOption((opt) => opt.setName('address').setDescription('Destination wallet address').setRequired(true)),
+    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in USD to withdraw').setMinValue(1))
+    .addStringOption((opt) => opt.setName('address').setDescription('Destination wallet address')),
   async execute(interaction, ctx) {
-    const coin = interaction.options.getString('coin', true).toLowerCase();
-    if (!COIN_CATALOG[coin]) {
-      await interaction.reply({
-        content: `Unsupported coin \`${coin}\`. Supported coins: ${config.supportedCoins.map((c) => `\`${c}\``).join(', ')}`,
-        ephemeral: true,
-      });
-      return;
-    }
-    const amountCents = parseAmountCents(interaction.options.getNumber('amount', true));
-    const address = interaction.options.getString('address', true).trim();
+    const coinArg = interaction.options.getString('coin')?.toLowerCase() ?? null;
+    const amountRaw = interaction.options.getNumber('amount');
+    const addressArg = interaction.options.getString('address')?.trim() ?? null;
 
-    if (!amountCents || amountCents < config.minWithdrawCents) {
+    if (coinArg && !COIN_CATALOG[coinArg]) {
       await interaction.reply({
-        content: `Minimum withdrawal is **${formatMoney(config.minWithdrawCents)}**.`,
+        content: `Unsupported coin \`${coinArg}\`. Supported coins: ${config.supportedCoins.map((c) => `\`${c}\``).join(', ')}`,
         ephemeral: true,
       });
       return;
     }
 
-    if (!ctx.apirone.isValidAddress(coin, address)) {
-      await interaction.reply({
-        content: `That does not look like a valid **${COIN_CATALOG[coin].name} (${COIN_CATALOG[coin].network})** address.`,
-        ephemeral: true,
-      });
+    if (coinArg && amountRaw !== null && addressArg) {
+      const amountCents = parseAmountCents(amountRaw);
+      if (!amountCents || amountCents < config.minWithdrawCents) {
+        await interaction.reply({ content: `Minimum withdrawal is **${formatMoney(config.minWithdrawCents)}**.`, ephemeral: true });
+        return;
+      }
+      await interaction.deferReply();
+      const { serverEmbed, components } = await executeWithdrawToDm(interaction.user, coinArg, amountCents, addressArg, ctx);
+      await interaction.editReply({ embeds: [serverEmbed], components });
       return;
     }
 
-    await interaction.deferReply({ ephemeral: true });
+    // Interactive Withdraw UI
+    const user = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
+    const pickerEmbed = new EmbedBuilder()
+      .setColor(0x22c55e)
+      .setTitle('HOKAS BET • Select Withdrawal Cryptocurrency')
+      .setDescription(
+        [
+          `Choose a cryptocurrency below to enter your amount and wallet address. Your receipt will be sent to **DMs**.`,
+          `**Available Balance:** ${formatMoney(user.balance_cents)}`,
+          `**Playthrough Remaining:** ${formatMoney(user.wager_req_cents)}`,
+          `**Minimum Withdraw:** ${formatMoney(config.minWithdrawCents)}`,
+        ].join('\n'),
+      )
+      .setFooter({ text: 'HOKAS BET • Run .hb to check live house liquidity' });
 
-    await ctx.db.withUserLock(interaction.user.id, async () => {
-      const user = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
-      if (user.frozen) {
-        await interaction.editReply(`Account frozen: ${user.freeze_reason ?? 'Contact support.'}`);
-        return;
-      }
-      if (user.wager_req_cents > 0) {
-        await interaction.editReply(
-          `You still have **${formatMoney(user.wager_req_cents)}** in playthrough requirement before withdrawing.`,
-        );
-        return;
-      }
-      if (user.balance_cents < amountCents) {
-        await interaction.editReply(`Insufficient balance. Available: **${formatMoney(user.balance_cents)}**.`);
-        return;
-      }
+    const msg = await interaction.reply({
+      embeds: [pickerEmbed],
+      components: buildCoinPickerRows(`wd_coin_${interaction.id}`),
+      fetchReply: true,
+    });
 
-      const userDaily = ctx.db.getUserDailyWithdrawTotalCents(interaction.user.id);
-      if (userDaily + amountCents > config.userDailyWithdrawLimitCents) {
-        await interaction.editReply(
-          `Exceeds 24h personal withdrawal limit (${formatMoney(config.userDailyWithdrawLimitCents)}).`,
-        );
-        return;
-      }
-
-      const globalDaily = ctx.db.getGlobalDailyWithdrawTotalCents();
-      if (globalDaily + amountCents > config.globalDailyWithdrawLimitCents) {
-        await interaction.editReply('Global daily withdrawal cap reached. Please try again later or contact an admin.');
+    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
+    collector.on('collect', async (btn) => {
+      if (btn.user.id !== interaction.user.id) {
+        await btn.reply({ content: 'Run `.wd` or `/withdraw` to start your own withdrawal.', ephemeral: true });
         return;
       }
 
-      // Verify house liquidity for selected coin before locking funds
-      const house = await ctx.apirone.getHouseBalances(ctx.db);
-      const coinLiquidity = house.coins.find((c) => c.coin === coin);
-      if (!coinLiquidity || coinLiquidity.usdValueCents < amountCents) {
-        await interaction.editReply(
-          `Insufficient house liquidity in **${coin.toUpperCase()}**. Run \`/housebal\` to see available coins.`,
-        );
-        return;
-      }
+      const selectedCoin = btn.customId.split(':').pop()!;
+      const modalId = `wd_modal_${btn.id}`;
+      const modal = new ModalBuilder().setCustomId(modalId).setTitle(`Withdraw ${COIN_CATALOG[selectedCoin].symbol}`);
+      const amtInput = new TextInputBuilder()
+        .setCustomId('usd_amount')
+        .setLabel(`Amount in USD (Min ${formatMoney(config.minWithdrawCents)})`)
+        .setPlaceholder(amountRaw ? String(amountRaw) : '10')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true);
+      const addrInput = new TextInputBuilder()
+        .setCustomId('wallet_address')
+        .setLabel(`${COIN_CATALOG[selectedCoin].network} Destination Address`)
+        .setPlaceholder(`Paste your ${COIN_CATALOG[selectedCoin].symbol} address`)
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true);
+      modal.addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(amtInput),
+        new ActionRowBuilder<TextInputBuilder>().addComponents(addrInput),
+      );
+      await btn.showModal(modal);
 
-      const prices = await ctx.apirone.getPricesUsd();
-      const cryptoAmount = (amountCents / 100 / (prices[coin] ?? 1)).toFixed(Math.min(COIN_CATALOG[coin].decimals, 6));
-      const withdrawId = `WD-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-      const isAuto = amountCents <= config.autoWithdrawMaxCents;
-      const now = Date.now();
-
-      // Atomic deduction + withdrawal record
-      ctx.db.transaction(() => {
-        ctx.db.adjustBalance(interaction.user.id, -amountCents, 'withdraw', `Withdraw ${withdrawId} (${coin})`);
-        ctx.db.db
-          .prepare(
-            `INSERT INTO withdrawals (id, user_id, coin, amount_cents, crypto_amount, address, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(withdrawId, interaction.user.id, coin, amountCents, cryptoAmount, address, isAuto ? 'processing' : 'pending_approval', now, now);
-      });
-
-      if (!isAuto) {
-        await interaction.editReply(
-          `Withdrawal \`${withdrawId}\` for **${formatMoney(amountCents)}** (${cryptoAmount} ${COIN_CATALOG[coin].symbol}) queued for admin approval (over auto-payout threshold of ${formatMoney(config.autoWithdrawMaxCents)}).`,
-        );
-        return;
-      }
-
-      const transfer = await ctx.apirone.sendWithdrawal(coin, address, amountCents, ctx.db);
-      if (!transfer.ok) {
-        ctx.db.transaction(() => {
-          ctx.db.db
-            .prepare('UPDATE withdrawals SET status = ?, note = ?, updated_at = ? WHERE id = ?')
-            .run('failed', transfer.error ?? 'Transfer failed', Date.now(), withdrawId);
-          ctx.db.adjustBalance(interaction.user.id, amountCents, 'withdraw_refund', `Refund failed withdraw ${withdrawId}`);
+      try {
+        const submit = await btn.awaitModalSubmit({
+          time: 90_000,
+          filter: (m) => m.customId === modalId && m.user.id === interaction.user.id,
         });
-        await interaction.editReply(`Withdrawal failed and your chips were refunded: ${transfer.error}`);
-        return;
+        const amtNum = Number(submit.fields.getTextInputValue('usd_amount').replace(/^\$/, '').trim());
+        const addr = submit.fields.getTextInputValue('wallet_address').trim();
+        const amountCents = parseAmountCents(amtNum);
+        if (!amountCents || amountCents < config.minWithdrawCents) {
+          await submit.reply({ content: `Minimum withdrawal is **${formatMoney(config.minWithdrawCents)}**.`, ephemeral: true });
+          return;
+        }
+        await submit.deferReply({ ephemeral: true });
+        try {
+          const { serverEmbed, components } = await executeWithdrawToDm(interaction.user, selectedCoin, amountCents, addr, ctx);
+          collector.stop('done');
+          await msg.edit({ embeds: [serverEmbed], components });
+          await submit.editReply({ content: 'Withdrawal details sent to your DMs!', components });
+        } catch (err) {
+          await submit.editReply({ content: err instanceof Error ? err.message : 'Withdrawal failed.' });
+        }
+      } catch {
+        // Modal timed out
       }
+    });
 
-      ctx.db.transaction(() => {
-        ctx.db.db
-          .prepare('UPDATE withdrawals SET status = ?, tx_hash = ?, updated_at = ? WHERE id = ?')
-          .run('completed', transfer.txHash, Date.now(), withdrawId);
-        ctx.db.db
-          .prepare('UPDATE users SET withdrawn_cents = withdrawn_cents + ? WHERE user_id = ?')
-          .run(amountCents, interaction.user.id);
-      });
-
-      const embed = new EmbedBuilder()
-        .setColor(0x22c55e)
-        .setTitle('Instant Withdrawal Sent')
-        .setDescription(
-          [
-            `**ID:** \`${withdrawId}\``,
-            `**Amount:** ${formatMoney(amountCents)} (${cryptoAmount} ${COIN_CATALOG[coin].symbol})`,
-            `**Address:** \`${address}\``,
-            `**TX Hash:** \`${transfer.txHash ?? 'Pending'}\``,
-          ].join('\n'),
-        );
-      await interaction.editReply({ embeds: [embed] });
+    collector.on('end', async (_, reason) => {
+      if (reason === 'time') {
+        await msg.edit({ components: [] }).catch(() => {});
+      }
     });
   },
 };

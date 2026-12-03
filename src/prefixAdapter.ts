@@ -16,6 +16,7 @@ export const COMMAND_ALIASES: Record<string, string> = {
   p: 'profile',
   hb: 'housebal',
   dep: 'deposit',
+  depo: 'deposit',
   ds: 'deposit-status',
   wd: 'withdraw',
   w: 'withdraw',
