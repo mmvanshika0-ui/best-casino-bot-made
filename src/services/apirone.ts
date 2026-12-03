@@ -153,6 +153,15 @@ export class ApironeService {
     }
 
     // Live Apirone API v2 Account Invoice creation
+    if (
+      !config.publicWebhookBaseUrl.startsWith('https://') &&
+      (config.publicWebhookBaseUrl.includes('localhost') || config.publicWebhookBaseUrl.includes('127.0.0.1'))
+    ) {
+      throw new Error(
+        'Public webhook URL is not configured (currently localhost). In Railway, open Settings → Networking → Generate Domain (or set PUBLIC_WEBHOOK_BASE_URL to your https:// domain).',
+      );
+    }
+
     const minorAmount = this.toMinorUnits(coin, humanCrypto);
     const callbackUrl = `${config.publicWebhookBaseUrl}/webhooks/apirone?secret=${encodeURIComponent(config.apironeCallbackSecret)}`;
 
