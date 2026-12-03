@@ -10,7 +10,6 @@ import {
 } from 'discord.js';
 import { formatMoney, parseAmountCents } from '../config.js';
 import {
-  renderBlackjackAnimatedDealGif,
   renderBlackjackTableImage,
   renderCrashAnimatedGif,
   renderCrashGraphImage,
@@ -167,32 +166,20 @@ export const blackjackCommand: CommandModule = {
       return;
     }
 
-    const renderLive = (isInitialDeal = false) => {
+    const renderLive = () => {
       const pVal = evalBlackjack(player).total;
       const shownDealer: CardSpec[] = [dealer[0], { ...dealer[1], hidden: true }];
       const dUp = evalBlackjack([dealer[0]]).total;
-      const fileBuf = isInitialDeal
-        ? renderBlackjackAnimatedDealGif({
-            playerCards: player,
-            dealerCards: shownDealer,
-            playerValue: pVal,
-            dealerValue: `${dUp} + ?`,
-            betCents: currentBet,
-            payoutCents: currentBet * 2,
-            statusText: 'YOUR TURN',
-            statusColor: '#A855F7',
-          })
-        : renderBlackjackTableImage({
-            playerCards: player,
-            dealerCards: shownDealer,
-            playerValue: pVal,
-            dealerValue: `${dUp} + ?`,
-            betCents: currentBet,
-            payoutCents: currentBet * 2,
-            statusText: 'YOUR TURN',
-            statusColor: '#A855F7',
-          });
-      const fileName = isInitialDeal ? 'blackjack_deal.gif' : 'blackjack.png';
+      const png = renderBlackjackTableImage({
+        playerCards: player,
+        dealerCards: shownDealer,
+        playerValue: pVal,
+        dealerValue: `${dUp} + ?`,
+        betCents: currentBet,
+        payoutCents: currentBet * 2,
+        statusText: 'YOUR TURN',
+        statusColor: '#A855F7',
+      });
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId('bj_hit').setLabel('Hit').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId('bj_stand').setLabel('Stand').setStyle(ButtonStyle.Success),
@@ -203,13 +190,13 @@ export const blackjackCommand: CommandModule = {
           .setDisabled(player.length > 2),
       );
       return {
-        embeds: [new EmbedBuilder().setColor(0xa855f7).setTitle('Blackjack').setImage(`attachment://${fileName}`)],
-        files: [new AttachmentBuilder(fileBuf, { name: fileName })],
+        embeds: [new EmbedBuilder().setColor(0xa855f7).setTitle('Blackjack').setImage('attachment://blackjack.png')],
+        files: [new AttachmentBuilder(png, { name: 'blackjack.png' })],
         components: [row],
       };
     };
 
-    const msg = await interaction.reply({ ...renderLive(true), fetchReply: true });
+    const msg = await interaction.reply({ ...renderLive(), fetchReply: true });
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
 
     const resolveDealer = async () => {

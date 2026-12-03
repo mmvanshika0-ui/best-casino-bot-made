@@ -135,22 +135,22 @@ export function drawPlayingCard(x: number, y: number, w: number, h: number, rank
   const suitChar = suit === 'S' ? '♠' : suit === 'H' ? '♥' : suit === 'D' ? '♦' : '♣';
   const isFace = rank === 'J' || rank === 'Q' || rank === 'K';
   const isAce = rank === 'A';
-  const cornerSize = Math.max(17, Math.round(w * 0.22));
-  const suitCornerSize = Math.max(15, Math.round(w * 0.19));
+  const cornerSize = rank === '10' ? Math.max(14, Math.round(w * 0.19)) : Math.max(16, Math.round(w * 0.21));
+  const suitCornerSize = Math.max(13, Math.round(w * 0.17));
 
   const centerArt = isFace
     ? `
-      <rect x="${x + 18}" y="${y + 24}" width="${w - 36}" height="${h - 48}" rx="8" fill="${color}" fill-opacity="0.06" stroke="#D97706" stroke-opacity="0.55" stroke-width="1.2"/>
-      <polygon points="${cx - 18},${cy + 8} ${cx - 14},${cy - 14} ${cx - 5},${cy - 2} ${cx},${cy - 18} ${cx + 5},${cy - 2} ${cx + 14},${cy - 14} ${cx + 18},${cy + 8}" fill="#F59E0B" stroke="#B45309" stroke-width="1"/>
-      <text x="${cx}" y="${cy + 30}" text-anchor="middle" fill="${color}" font-size="${Math.round(w * 0.24)}" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(rank)}${suitChar}</text>
+      <rect x="${x + 22}" y="${y + 26}" width="${w - 44}" height="${h - 52}" rx="8" fill="${color}" fill-opacity="0.06" stroke="#D97706" stroke-opacity="0.55" stroke-width="1.2"/>
+      <polygon points="${cx - 14},${cy - 2} ${cx - 11},${cy - 20} ${cx - 4},${cy - 10} ${cx},${cy - 24} ${cx + 4},${cy - 10} ${cx + 11},${cy - 20} ${cx + 14},${cy - 2}" fill="#F59E0B" stroke="#B45309" stroke-width="1"/>
+      <text x="${cx}" y="${cy + 20}" text-anchor="middle" fill="${color}" font-size="${Math.round(w * 0.2)}" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(rank)}${suitChar}</text>
     `
     : isAce
       ? `
-        <circle cx="${cx}" cy="${cy}" r="${Math.round(w * 0.27)}" fill="${color}" fill-opacity="0.08" stroke="#D97706" stroke-opacity="0.45" stroke-width="1.2"/>
-        <text x="${cx}" y="${cy + Math.round(w * 0.18)}" text-anchor="middle" fill="${color}" font-size="${Math.round(w * 0.54)}" font-family="DejaVu Sans, Segoe UI Symbol, Arial, sans-serif">${suitChar}</text>
+        <circle cx="${cx}" cy="${cy}" r="${Math.round(w * 0.24)}" fill="${color}" fill-opacity="0.08" stroke="#D97706" stroke-opacity="0.45" stroke-width="1.2"/>
+        <text x="${cx}" y="${cy + Math.round(w * 0.16)}" text-anchor="middle" fill="${color}" font-size="${Math.round(w * 0.48)}" font-family="DejaVu Sans, Segoe UI Symbol, Arial, sans-serif">${suitChar}</text>
       `
       : `
-        <text x="${cx}" y="${cy + Math.round(w * 0.16)}" text-anchor="middle" fill="${color}" font-size="${Math.round(w * 0.48)}" font-family="DejaVu Sans, Segoe UI Symbol, Arial, sans-serif">${suitChar}</text>
+        <text x="${cx}" y="${cy + Math.round(w * 0.15)}" text-anchor="middle" fill="${color}" font-size="${Math.round(w * 0.44)}" font-family="DejaVu Sans, Segoe UI Symbol, Arial, sans-serif">${suitChar}</text>
       `;
 
   return `
@@ -158,10 +158,10 @@ export function drawPlayingCard(x: number, y: number, w: number, h: number, rank
       <rect x="${x + 4}" y="${y + 6}" width="${w}" height="${h}" rx="13" fill="#000000" fill-opacity="0.48"/>
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="13" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="2"/>
       <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="10" fill="none" stroke="#CBD5E1" stroke-opacity="0.7" stroke-width="1"/>
-      <text x="${x + 10}" y="${y + cornerSize + 4}" fill="${color}" font-size="${cornerSize}" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(rank)}</text>
-      <text x="${x + 11}" y="${y + cornerSize + suitCornerSize + 4}" fill="${color}" font-size="${suitCornerSize}" font-family="DejaVu Sans, Segoe UI Symbol, Arial, sans-serif">${suitChar}</text>
+      <text x="${x + 9}" y="${y + cornerSize + 3}" fill="${color}" font-size="${cornerSize}" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(rank)}</text>
+      <text x="${x + 10}" y="${y + cornerSize + suitCornerSize + 3}" fill="${color}" font-size="${suitCornerSize}" font-family="DejaVu Sans, Segoe UI Symbol, Arial, sans-serif">${suitChar}</text>
       ${centerArt}
-      <text x="${x + w - 10}" y="${y + h - 10}" text-anchor="end" fill="${color}" font-size="${cornerSize}" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(rank)}</text>
+      <text x="${x + w - 9}" y="${y + h - 9}" text-anchor="end" fill="${color}" font-size="${cornerSize}" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(rank)}</text>
     </g>
   `;
 }
