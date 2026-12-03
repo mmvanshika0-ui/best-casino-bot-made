@@ -216,19 +216,53 @@ export class ApironeService {
         rawBalances[coin] = SANDBOX_BALANCES[coin] ?? 0;
       }
     } else {
-      const res = await fetch(
-        `${this.baseUrl}/accounts/${encodeURIComponent(config.apironeAccountId)}/balance?transfer-key=${encodeURIComponent(config.apironeTransferKey)}`,
-      );
-      if (!res.ok) {
-        const body = await res.text();
-        throw new Error(`Apirone balance API error (${res.status}): ${body.slice(0, 180)}`);
-      }
-      const data = (await res.json()) as {
-        balance?: Array<{ currency: string; available?: string | number; total?: string | number }>;
+      const baseBalanceUrl = `${this.baseUrl}/accounts/${encodeURIComponent(config.apironeAccountId)}/balance`;
+      const parseItems = (items?: Array<{ currency: string; available?: string | number; total?: string | number }>) => {
+        for (const item of items ?? []) {
+          const amtMinor = item.available ?? item.total ?? 0;
+          rawBalances[item.currency] = this.fromMinorUnits(item.currency, amtMinor);
+        }
       };
-      for (const item of data.balance ?? []) {
-        const amtMinor = item.available ?? item.total ?? 0;
-        rawBalances[item.currency] = this.fromMinorUnits(item.currency, amtMinor);
+
+      const res = await fetch(baseBalanceUrl);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          balance?: Array<{ currency: string; available?: string | number; total?: string | number }>;
+        };
+        parseItems(data.balance);
+      } else {
+        // Fallback: query each supported currency individually if account balance endpoint requires ?currency=
+        const results = await Promise.all(
+          this.getSupportedCoins().map(async (coin) => {
+            const r = await fetch(`${baseBalanceUrl}?currency=${encodeURIComponent(coin)}`);
+            if (!r.ok) {
+              return { ok: false as const, status: r.status, text: await r.text(), coin };
+            }
+            const json = (await r.json()) as {
+              balance?: Array<{ currency: string; available?: string | number; total?: string | number }>;
+              available?: string | number;
+              total?: string | number;
+            };
+            return { ok: true as const, json, coin };
+          }),
+        );
+
+        const anyOk = results.some((r) => r.ok);
+        if (!anyOk) {
+          const firstErr = results.find((r) => !r.ok);
+          const msg = firstErr && !firstErr.ok ? `${firstErr.status}: ${firstErr.text.slice(0, 180)}` : `status ${res.status}`;
+          throw new Error(`Apirone balance API error (${msg})`);
+        }
+
+        for (const entry of results) {
+          if (!entry.ok) continue;
+          if (Array.isArray(entry.json.balance)) {
+            parseItems(entry.json.balance);
+          } else {
+            const amtMinor = entry.json.available ?? entry.json.total ?? 0;
+            rawBalances[entry.coin] = this.fromMinorUnits(entry.coin, amtMinor);
+          }
+        }
       }
     }
 
