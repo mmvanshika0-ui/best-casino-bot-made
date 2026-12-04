@@ -198,7 +198,8 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
     'slots',
   );
   assertValidPng(renderDiceSliderImage({ roll: 41.23, target: 50, direction: 'under', betCents: 10_00, payoutCents: 19_60, multiplier: 1.96, won: true }), 'dice');
-  assertValidPng(renderCoinflipImage({ choice: 'heads', result: 'heads', betCents: 15_00, payoutCents: 29_40, won: true }), 'coinflip');
+  assertValidPng(renderCoinflipImage({ choice: 'heads', result: 'heads', betCents: 15_00, payoutCents: 29_40, won: true }), 'coinflip_heads');
+  assertValidPng(renderCoinflipImage({ choice: 'heads', result: 'tails', betCents: 15_00, payoutCents: 0, won: false }), 'coinflip_tails');
   assertValidPng(renderRouletteResultImage({ number: 17, color: 'black', choice: 'black', betCents: 20_00, payoutCents: 40_00, won: true }), 'roulette');
   assertValidPng(
     renderPlinkoBoardImage({

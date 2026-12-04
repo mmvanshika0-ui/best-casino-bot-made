@@ -16,6 +16,7 @@ import { COIN_CATALOG, config, formatMoney, parseAmountCents } from '../config.j
 import type { DepositRecord, WithdrawalRecord } from '../db/database.js';
 import { renderBalanceCardImage, renderHouseBalanceImage, renderProfileCardImage } from '../graphics/casinoCards.js';
 import type { BotContext, CommandModule } from '../types.js';
+import { ONE_HOUR_MS, scheduleAutoDelete } from '../utils/autoDelete.js';
 
 const coinChoices = config.supportedCoins.map((c) => ({
   name: `${COIN_CATALOG[c].symbol} (${COIN_CATALOG[c].network})`,
@@ -150,11 +151,15 @@ async function sendDmWithJumpButton(
   user: User,
   dmEmbed: EmbedBuilder,
   buttonLabel: string,
+  autoDeleteMs?: number,
 ): Promise<ActionRowBuilder<ButtonBuilder>> {
   let dmUrl: string;
   try {
     const dmMsg = await user.send({ embeds: [dmEmbed] });
     dmUrl = dmMsg.url;
+    if (autoDeleteMs) {
+      scheduleAutoDelete(dmMsg, autoDeleteMs);
+    }
   } catch {
     throw new Error(
       'I could not send you a DM. Please enable **Direct Messages from server members** in your Discord Privacy Settings and try again.',
@@ -185,14 +190,15 @@ async function executeDepositToDm(
         `**Invoice ID:** \`${invoice.invoiceId}\``,
         `**Address:** \`${invoice.address}\``,
         `**Payment Link:** [Open Apirone Checkout](${invoice.invoiceUrl})`,
+        `**Expires:** <t:${Math.floor(Date.now() / 1000) + 3600}:R> (DM auto-deletes after 1 hour)`,
         invoice.sandbox
           ? `\n*Sandbox Mode Active: Admins can run \`.admin credit-invoice ${invoice.invoiceId}\` to test auto-crediting.*`
           : '',
       ].join('\n'),
     )
-    .setFooter({ text: `Playthrough requirement: ${config.playthroughMultiplier}x deposit before withdrawal` });
+    .setFooter({ text: `Playthrough: ${config.playthroughMultiplier}x deposit • Message deletes in 1h` });
 
-  const dmRow = await sendDmWithJumpButton(user, dmEmbed, 'Open Deposit in DMs');
+  const dmRow = await sendDmWithJumpButton(user, dmEmbed, 'Open Deposit in DMs', ONE_HOUR_MS);
   const serverEmbed = new EmbedBuilder()
     .setColor(0x22c55e)
     .setTitle(`Deposit Invoice Sent to DMs • ${meta.symbol}`)
@@ -362,7 +368,8 @@ export const depositCommand: CommandModule = {
       }
       await interaction.deferReply();
       const { serverEmbed, components } = await executeDepositToDm(interaction.user, coinArg, amountCents, ctx);
-      await interaction.editReply({ embeds: [serverEmbed], components });
+      const sent = await interaction.editReply({ embeds: [serverEmbed], components });
+      scheduleAutoDelete(sent, ONE_HOUR_MS);
       return;
     }
 
@@ -390,6 +397,7 @@ export const depositCommand: CommandModule = {
       components: buildCoinPickerRows(`dep_coin_${interaction.id}`),
       fetchReply: true,
     });
+    scheduleAutoDelete(msg, ONE_HOUR_MS);
 
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
     collector.on('collect', async (btn) => {

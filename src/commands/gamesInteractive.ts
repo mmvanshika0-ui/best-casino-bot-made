@@ -6,7 +6,6 @@ import {
   ComponentType,
   EmbedBuilder,
   SlashCommandBuilder,
-  StringSelectMenuBuilder,
 } from 'discord.js';
 import { formatMoney, parseAmountCents } from '../config.js';
 import {
@@ -14,12 +13,12 @@ import {
   renderCrashAnimatedGif,
   renderCrashGraphImage,
   renderHiloImage,
-  renderMinesBoardImage,
   renderTowersImage,
   type CardSpec,
 } from '../graphics/casinoCards.js';
 import { deriveFloat, fairShuffle } from '../services/fairness.js';
 import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
+import { scheduleAutoDelete } from '../utils/autoDelete.js';
 import { checkGameAllowed, formatRankUnlockNotice, getEndGameComponents } from './gameHelpers.js';
 
 const SUITS: Array<'S' | 'H' | 'D' | 'C'> = ['S', 'H', 'D', 'C'];
@@ -59,9 +58,9 @@ function minesMultiplier(mines: number, revealedCount: number): number {
   if (revealedCount === 0) return 1;
   let prob = 1;
   for (let i = 0; i < revealedCount; i++) {
-    prob *= (25 - mines - i) / (25 - i);
+    prob *= (20 - mines - i) / (20 - i);
   }
-  return Number((0.97 / prob).toFixed(2));
+  return Math.max(1.02, Number((0.94 * Math.pow(1 / prob, 0.82)).toFixed(2)));
 }
 
 export const blackjackCommand: CommandModule = {
@@ -163,6 +162,8 @@ export const blackjackCommand: CommandModule = {
       const statusText = outcome === 'win' ? 'BLACKJACK!' : outcome === 'push' ? 'PUSH' : 'DEALER BLACKJACK';
       const statusColor = outcome === 'win' ? '#22C55E' : outcome === 'push' ? '#FBBF24' : '#F43F5E';
       await finishGame({ edit: (o) => interaction.editReply(o) }, statusText, statusColor, outcome, payout);
+      const natMsg = await interaction.fetchReply().catch(() => null);
+      scheduleAutoDelete(natMsg);
       return;
     }
 
@@ -197,6 +198,7 @@ export const blackjackCommand: CommandModule = {
     };
 
     const msg = await interaction.reply({ ...renderLive(), fetchReply: true });
+    scheduleAutoDelete(msg);
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
 
     const resolveDealer = async () => {
@@ -261,9 +263,9 @@ export const blackjackCommand: CommandModule = {
 export const minesCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('mines')
-    .setDescription('Play 5×5 Mines with interactive visual board')
+    .setDescription('Play 5×4 Mines with numbered tile buttons (1–20)')
     .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
-    .addIntegerOption((o) => o.setName('mines').setDescription('Number of mines (1–20)').setRequired(true).setMinValue(1).setMaxValue(20)),
+    .addIntegerOption((o) => o.setName('mines').setDescription('Number of mines (1–16)').setRequired(true).setMinValue(1).setMaxValue(16)),
   async execute(interaction, ctx) {
     const disabled = checkGameAllowed(ctx, 'mines');
     if (disabled) {
@@ -271,7 +273,7 @@ export const minesCommand: CommandModule = {
       return;
     }
     const betCents = parseAmountCents(interaction.options.getNumber('bet', true));
-    const minesCount = interaction.options.getInteger('mines', true);
+    const minesCount = Math.min(16, Math.max(1, interaction.options.getInteger('mines', true)));
     const err = validateBetInput(betCents);
     if (err || !betCents) {
       await interaction.reply({ content: err ?? 'Invalid bet.', ephemeral: true });
@@ -288,21 +290,33 @@ export const minesCommand: CommandModule = {
       return;
     }
 
-    const indices = Array.from({ length: 25 }, (_, i) => i);
+    const totalTiles = 20;
+    const indices = Array.from({ length: totalTiles }, (_, i) => i);
     const mines = fairShuffle(indices, placed.serverSeed, placed.clientSeed, placed.nonce, 0).slice(0, minesCount);
     const mineSet = new Set(mines);
     const revealed: number[] = [];
 
-    const buildComponents = () => {
-      const unrevealed = indices.filter((i) => !revealed.includes(i));
-      const select = new StringSelectMenuBuilder()
-        .setCustomId('mines_pick')
-        .setPlaceholder('Select a tile (1–25) to reveal...')
-        .addOptions(unrevealed.map((i) => ({ label: `Tile #${i + 1}`, value: String(i) })));
-      const row1 = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select);
+    const buildTileRows = () => {
+      const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+      for (let r = 0; r < 4; r++) {
+        const row = new ActionRowBuilder<ButtonBuilder>();
+        for (let c = 0; c < 5; c++) {
+          const idx = r * 5 + c;
+          const isSafe = revealed.includes(idx);
+          row.addComponents(
+            new ButtonBuilder()
+              .setCustomId(`mines_tile_${idx}`)
+              .setLabel(isSafe ? `💎 ${idx + 1}` : `${idx + 1}`)
+              .setStyle(isSafe ? ButtonStyle.Success : ButtonStyle.Secondary)
+              .setDisabled(isSafe),
+          );
+        }
+        rows.push(row);
+      }
+
       const mult = minesMultiplier(minesCount, revealed.length);
       const cashVal = Math.floor(betCents * mult);
-      const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      const ctrlRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId('mines_random').setLabel('Random Tile').setStyle(ButtonStyle.Primary),
         new ButtonBuilder()
           .setCustomId('mines_cashout')
@@ -310,30 +324,44 @@ export const minesCommand: CommandModule = {
           .setStyle(ButtonStyle.Success)
           .setDisabled(revealed.length === 0),
       );
-      return [row1, row2];
+      rows.push(ctrlRow);
+      return rows;
     };
 
-    const buildBoardPayload = (boomIndex: number | null, finished: boolean) => {
-      const mult = boomIndex !== null ? 0 : minesMultiplier(minesCount, revealed.length);
-      const payout = boomIndex !== null ? 0 : Math.floor(betCents * mult);
-      const png = renderMinesBoardImage({
-        revealed,
-        mines,
-        boomIndex,
-        minesCount,
-        betCents,
-        multiplier: mult,
-        payoutCents: payout,
-        finished,
-      });
-      return {
-        embeds: [new EmbedBuilder().setColor(boomIndex !== null ? 0xf43f5e : finished ? 0x22c55e : 0x38bdf8).setTitle('Mines 5×5').setImage('attachment://mines.png')],
-        files: [new AttachmentBuilder(png, { name: 'mines.png' })],
-      };
+    const renderEmojiBoard = (boomIndex: number | null) => {
+      const lines: string[] = [];
+      for (let r = 0; r < 4; r++) {
+        const cols: string[] = [];
+        for (let c = 0; c < 5; c++) {
+          const idx = r * 5 + c;
+          if (idx === boomIndex) cols.push('💥');
+          else if (mineSet.has(idx)) cols.push('💣');
+          else if (revealed.includes(idx)) cols.push('💎');
+          else cols.push('⬛');
+        }
+        lines.push(cols.join(' '));
+      }
+      return lines.join('\n');
     };
 
-    const msg = await interaction.reply({ ...buildBoardPayload(null, false), components: buildComponents(), fetchReply: true });
-    const collector = msg.createMessageComponentCollector({ time: 90_000 });
+    const buildLiveEmbed = () => {
+      const mult = minesMultiplier(minesCount, revealed.length);
+      const cashVal = Math.floor(betCents * mult);
+      return new EmbedBuilder()
+        .setColor(0xa855f7)
+        .setTitle(`Mines 5×4 • ${minesCount} Mines`)
+        .setDescription(
+          [
+            `Click any numbered tile (**1–20**) to reveal a gem!`,
+            `**Wager:** ${formatMoney(betCents)} • **Safe Found:** ${revealed.length}/${totalTiles - minesCount}`,
+            `**Current Multiplier:** **${mult.toFixed(2)}x** (${formatMoney(cashVal)})`,
+          ].join('\n'),
+        );
+    };
+
+    const msg = await interaction.reply({ embeds: [buildLiveEmbed()], components: buildTileRows(), fetchReply: true });
+    scheduleAutoDelete(msg);
+    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
 
     const finishMines = async (boomIndex: number | null) => {
       collector.stop('done');
@@ -354,12 +382,24 @@ export const minesCommand: CommandModule = {
           details: { mines, revealed },
         }),
       );
-      const payload = buildBoardPayload(boomIndex, true);
-      payload.embeds[0].setDescription(
-        `${boomIndex !== null ? `Hit a mine on Tile #${boomIndex + 1}!` : `Cashed out **${formatMoney(payoutCents)}** (${mult}x)!`}\nBalance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
-      );
+
+      const embed = new EmbedBuilder()
+        .setColor(boomIndex !== null ? 0xf43f5e : 0x22c55e)
+        .setTitle(`Mines 5×4 • ${boomIndex !== null ? 'BOOM!' : 'CASHED OUT'}`)
+        .setDescription(
+          [
+            renderEmojiBoard(boomIndex),
+            '',
+            boomIndex !== null
+              ? `Hit a mine on Tile **#${boomIndex + 1}**!`
+              : `Cashed out **${formatMoney(payoutCents)}** (**${mult.toFixed(2)}x**)!`,
+            `Balance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
+          ].join('\n'),
+        );
+
       await msg.edit({
-        ...payload,
+        embeds: [embed],
+        files: [],
         components: getEndGameComponents(settled.newlyEligibleRanks, {
           userId: interaction.user.id,
           game: 'mines',
@@ -369,37 +409,37 @@ export const minesCommand: CommandModule = {
       });
     };
 
-    collector.on('collect', async (comp) => {
-      if (comp.user.id !== interaction.user.id) {
-        await comp.reply({ content: 'Not your Mines game.', ephemeral: true });
+    collector.on('collect', async (btn) => {
+      if (btn.user.id !== interaction.user.id) {
+        await btn.reply({ content: 'Not your Mines game.', ephemeral: true });
         return;
       }
 
-      if (comp.isButton() && comp.customId === 'mines_cashout') {
-        await comp.deferUpdate();
+      if (btn.customId === 'mines_cashout') {
+        await btn.deferUpdate();
         await finishMines(null);
         return;
       }
 
       let tileIdx: number;
-      if (comp.isStringSelectMenu()) {
-        tileIdx = Number(comp.values[0]);
-      } else {
+      if (btn.customId === 'mines_random') {
         const unrevealed = indices.filter((i) => !revealed.includes(i));
         tileIdx = unrevealed[Math.floor(Math.random() * unrevealed.length)];
+      } else {
+        tileIdx = Number(btn.customId.split('_').pop());
       }
 
-      await comp.deferUpdate();
+      await btn.deferUpdate();
       if (mineSet.has(tileIdx)) {
         await finishMines(tileIdx);
         return;
       }
       if (!revealed.includes(tileIdx)) revealed.push(tileIdx);
 
-      if (revealed.length >= 25 - minesCount) {
+      if (revealed.length >= totalTiles - minesCount) {
         await finishMines(null);
       } else {
-        await msg.edit({ ...buildBoardPayload(null, false), components: buildComponents() });
+        await msg.edit({ embeds: [buildLiveEmbed()], components: buildTileRows() });
       }
     });
 
@@ -479,6 +519,7 @@ export const crashCommand: CommandModule = {
     };
 
     const msg = await interaction.reply({ ...makePayload('running', 1.0), components: [cashBtn], fetchReply: true });
+    scheduleAutoDelete(msg);
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 40_000 });
 
     const finalize = async (cashed: boolean, mult: number) => {
@@ -610,6 +651,7 @@ export const hiloCommand: CommandModule = {
     };
 
     const msg = await interaction.reply({ ...makePayload('active'), components: [buildRow()], fetchReply: true });
+    scheduleAutoDelete(msg);
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
 
     const endHilo = async (won: boolean) => {
@@ -773,6 +815,7 @@ export const towersCommand: CommandModule = {
     };
 
     const msg = await interaction.reply({ ...makePayload(false, false), components: buildRow(), fetchReply: true });
+    scheduleAutoDelete(msg);
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
 
     const endTowers = async (busted: boolean) => {
@@ -896,7 +939,7 @@ export const rpsCommand: CommandModule = {
         details: { move, botMove },
       });
 
-      await interaction.reply({
+      const rpsMsg = await interaction.reply({
         embeds: [
           new EmbedBuilder()
             .setColor(tie ? 0xfbbf24 : won ? 0x22c55e : 0xf43f5e)
@@ -911,7 +954,9 @@ export const rpsCommand: CommandModule = {
           betCents,
           params: { move },
         }),
+        fetchReply: true,
       });
+      scheduleAutoDelete(rpsMsg);
     });
   },
 };
@@ -957,6 +1002,7 @@ export const duelCommand: CommandModule = {
       components: [row],
       fetchReply: true,
     });
+    scheduleAutoDelete(msg);
 
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 30_000 });
     collector.on('collect', async (btn) => {
@@ -1125,9 +1171,11 @@ export const jackpotCommand: CommandModule = {
     });
 
     const total = Array.from(jackpotState.entries.values()).reduce((a, b) => a + b, 0);
-    await interaction.reply(
-      `<@${interaction.user.id}> added **${formatMoney(betCents)}** to the Jackpot! Pot is now **${formatMoney(total)}** • Drawing <t:${Math.floor(jackpotState.endsAt / 1000)}:R>!`,
-    );
+    const jpMsg = await interaction.reply({
+      content: `<@${interaction.user.id}> added **${formatMoney(betCents)}** to the Jackpot! Pot is now **${formatMoney(total)}** • Drawing <t:${Math.floor(jackpotState.endsAt / 1000)}:R>!`,
+      fetchReply: true,
+    });
+    scheduleAutoDelete(jpMsg);
   },
 };
 

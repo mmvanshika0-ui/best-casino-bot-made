@@ -12,21 +12,23 @@ import {
   svgShell,
 } from './renderer.js';
 
-const SLOT_ASSET_FILES: Record<string, string> = {
+const ASSET_FILES: Record<string, string> = {
   '777': 'slot_777.jpg',
   DIA: 'slot_dia.jpg',
   CRN: 'slot_crn.jpg',
   BEL: 'slot_bel.jpg',
   STR: 'slot_str.jpg',
   CHR: 'slot_chr.jpg',
+  COIN_HEADS: 'coin_heads.jpg',
+  COIN_TAILS: 'coin_tails.jpg',
 };
 
-const slotIconCache = new Map<string, string>();
+const assetUriCache = new Map<string, string>();
 
-function getSlotIconUri(sym: string): string | null {
-  const cached = slotIconCache.get(sym);
+function getSlotIconUri(key: string): string | null {
+  const cached = assetUriCache.get(key);
   if (cached) return cached;
-  const file = SLOT_ASSET_FILES[sym];
+  const file = ASSET_FILES[key];
   if (!file) return null;
 
   const candidates = [
@@ -36,7 +38,7 @@ function getSlotIconUri(sym: string): string | null {
   for (const p of candidates) {
     if (fs.existsSync(p)) {
       const uri = `data:image/jpeg;base64,${fs.readFileSync(p).toString('base64')}`;
-      slotIconCache.set(sym, uri);
+      assetUriCache.set(key, uri);
       return uri;
     }
   }
@@ -768,18 +770,34 @@ export function renderCoinflipImage(params: {
   const width = 860;
   const height = 340;
   const accent = params.won ? '#22C55E' : '#F43F5E';
-  const coinColor = params.result === 'heads' ? '#FBBF24' : '#94A3B8';
+  const coinColor = params.result === 'heads' ? '#FBBF24' : '#C084FC';
+  const coinUri = getSlotIconUri(params.result === 'heads' ? 'COIN_HEADS' : 'COIN_TAILS');
+
+  const coinArt = coinUri
+    ? `
+      <defs>
+        <clipPath id="coinClip">
+          <circle cx="176" cy="204" r="76"/>
+        </clipPath>
+      </defs>
+      <circle cx="176" cy="204" r="82" fill="${coinColor}" fill-opacity="0.2" stroke="${coinColor}" stroke-width="3.5"/>
+      <image href="${coinUri}" x="98" y="126" width="156" height="156" clip-path="url(#coinClip)" preserveAspectRatio="xMidYMid slice"/>
+    `
+    : `
+      <circle cx="176" cy="204" r="74" fill="${coinColor}" fill-opacity="0.16" stroke="${coinColor}" stroke-width="6"/>
+      <circle cx="176" cy="204" r="56" fill="none" stroke="${coinColor}" stroke-dasharray="6 4" stroke-width="2"/>
+      <text x="176" y="216" text-anchor="middle" fill="${coinColor}" font-size="30" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.result.toUpperCase()}</text>
+    `;
+
   const body = `
-    ${headerBar(width, 'COINFLIP 50/50', `Your Pick: ${params.choice.toUpperCase()} • Wager: ${formatMoney(params.betCents)}`, params.won ? 'YOU WON 1.96x' : 'YOU LOST', accent)}
-    <circle cx="176" cy="204" r="74" fill="${coinColor}" fill-opacity="0.16" stroke="${coinColor}" stroke-width="6"/>
-    <circle cx="176" cy="204" r="56" fill="none" stroke="${coinColor}" stroke-dasharray="6 4" stroke-width="2"/>
-    <text x="176" y="216" text-anchor="middle" fill="${coinColor}" font-size="30" font-weight="900" font-family="Segoe UI, Arial, sans-serif">${params.result.toUpperCase()}</text>
-    <rect x="300" y="130" width="516" height="148" rx="16" fill="#111A2E" stroke="#1E293B"/>
-    <text x="330" y="172" fill="#94A3B8" font-size="14" font-weight="700" font-family="Segoe UI, Arial, sans-serif">COIN LANDED ON</text>
-    <text x="330" y="208" fill="#F8FAFC" font-size="28" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${params.result.toUpperCase()}</text>
-    <text x="580" y="172" fill="#94A3B8" font-size="14" font-weight="700" font-family="Segoe UI, Arial, sans-serif">PAYOUT</text>
-    <text x="580" y="208" fill="${accent}" font-size="28" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
-    <text x="330" y="250" fill="#64748B" font-size="13" font-family="Segoe UI, Arial, sans-serif">2% House Edge • Instant Settlement</text>
+    ${headerBar(width, 'HOKAS BET • COINFLIP 50/50', `Your Pick: ${params.choice.toUpperCase()} • Wager: ${formatMoney(params.betCents)}`, params.won ? 'YOU WON 1.96x' : 'YOU LOST', accent)}
+    ${coinArt}
+    <rect x="300" y="128" width="516" height="152" rx="18" fill="#100622" stroke="#2E1065" stroke-width="1.8"/>
+    <text x="330" y="170" fill="#C4B5FD" font-size="13" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">COIN LANDED ON</text>
+    <text x="330" y="208" fill="#FAF5FF" font-size="30" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.result.toUpperCase()}</text>
+    <text x="580" y="170" fill="#C4B5FD" font-size="13" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">PAYOUT</text>
+    <text x="580" y="208" fill="${accent}" font-size="30" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
+    <text x="330" y="252" fill="#9CA3AF" font-size="13" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">2% House Edge • Instant Provably Fair Settlement</text>
     ${footerBar(width, height, 'Provably Fair Binary Outcome', '1.96x Multiplier')}
   `;
   return renderSvgToPng(svgShell(width, height, accent, body));

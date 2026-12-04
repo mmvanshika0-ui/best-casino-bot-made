@@ -23,6 +23,7 @@ import {
 } from '../graphics/casinoCards.js';
 import { deriveFloat, deriveFloats, deriveInt, fairShuffle } from '../services/fairness.js';
 import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
+import { scheduleAutoDelete } from '../utils/autoDelete.js';
 import { checkGameAllowed, formatRankUnlockNotice, getEndGameComponents } from './gameHelpers.js';
 
 const RED_NUMBERS = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
@@ -139,7 +140,7 @@ async function runSimpleGame(
       )
       .setImage(`attachment://${fileName}`);
 
-    await interaction.reply({
+    const replyMsg = await interaction.reply({
       embeds: [embed],
       files: [attachment],
       components: getEndGameComponents(settled.newlyEligibleRanks, {
@@ -148,7 +149,9 @@ async function runSimpleGame(
         betCents,
         params: res.replayParams,
       }),
+      fetchReply: true,
     });
+    scheduleAutoDelete(replyMsg);
   });
 }
 
@@ -384,7 +387,8 @@ export const rouletteCommand: CommandModule = {
       }
       try {
         const res = await resolveRouletteSpin(ctx, interaction.user.id, interaction.user.username, betCents, directChoice);
-        await interaction.reply(res);
+        const msg = await interaction.reply({ ...res, fetchReply: true });
+        scheduleAutoDelete(msg);
       } catch (err) {
         await interaction.reply({ content: err instanceof Error ? err.message : 'Bet failed.', ephemeral: true });
       }
@@ -440,6 +444,7 @@ export const rouletteCommand: CommandModule = {
     };
 
     const msg = await interaction.reply({ ...buildPadPayload(null), fetchReply: true });
+    scheduleAutoDelete(msg);
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
 
     collector.on('collect', async (btn) => {
