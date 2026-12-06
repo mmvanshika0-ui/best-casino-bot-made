@@ -178,6 +178,12 @@ export const adminCommand: CommandModule = {
     )
     .addSubcommand((sub) =>
       sub.setName('backup').setDescription('Export a JSON backup snapshot of all user balances, bets & settings'),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('restore')
+        .setDescription('Restore user balances & bet history from a /admin backup JSON file')
+        .addAttachmentOption((o) => o.setName('file').setDescription('Backup JSON file').setRequired(true)),
     ),
 
   async execute(interaction, ctx) {
@@ -533,6 +539,23 @@ export const adminCommand: CommandModule = {
         ephemeral: true,
         content: `Database snapshot exported (${(snap.users as unknown[]).length} users, ${snap.betsCount} total bets).`,
         files: [att],
+      });
+      return;
+    }
+
+    if (sub === 'restore') {
+      const att = interaction.options.getAttachment('file', true);
+      await interaction.deferReply({ ephemeral: true });
+      const res = await fetch(att.url);
+      if (!res.ok) {
+        await interaction.editReply({ content: 'Failed to download backup attachment.' });
+        return;
+      }
+      const snap = (await res.json()) as Record<string, unknown>;
+      const { usersRestored, betsRestored } = ctx.db.importBackupSnapshot(snap);
+      ctx.db.logAudit(interaction.user.id, 'restore', null, `Restored ${usersRestored} users, ${betsRestored} bets`);
+      await interaction.editReply({
+        content: `✅ Restored **${usersRestored}** users and **${betsRestored}** bets safely into the database!`,
       });
     }
   },

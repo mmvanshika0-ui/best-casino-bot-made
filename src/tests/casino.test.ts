@@ -128,11 +128,22 @@ test('Database atomic bets, rank progression, leaderboard, and idempotent deposi
   assert.equal(top[0].user_id, userId);
   assert.equal(top[0].wagered_cents, 20_000);
 
-  // Bet history pagination works
+  // Bet history pagination & timeframe wager sum (weekly/monthly 5%)
   const hist = db.getUserBetsPaginated(userId, 10, 0);
   assert.equal(hist.total, 1);
   assert.equal(hist.wins, 1);
   assert.equal(hist.rows[0].game, 'coinflip');
+  const recentWager = db.getUserWageredSince(userId, Date.now() - 7 * 24 * 60 * 60 * 1000);
+  assert.equal(recentWager, 20_000);
+  assert.equal(Math.floor(recentWager * 0.05), 1_000);
+
+  // Export & restore snapshot test (proves user balances survive container recreation)
+  const snap = db.exportBackupSnapshot();
+  const db2 = new CasinoDatabase(':memory:');
+  const restored = db2.importBackupSnapshot(snap);
+  assert.ok(restored.usersRestored >= 2);
+  assert.equal(db2.getOrCreateUser(userId).balance_cents, 59_200 + RANK_TIERS[0].bonusCents);
+  db2.close();
 
   // Idempotent deposit credit test: $1.00 = 200 Chips, 10x playthrough = 2,000 Chips
   const apirone = new ApironeService();

@@ -756,6 +756,18 @@ export class CasinoDatabase {
     this.db.prepare('DELETE FROM private_threads WHERE thread_id = ?').run(threadId);
   }
 
+  public getUserCount(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+    return row.cnt ?? 0;
+  }
+
+  public getUserWageredSince(userId: string, sinceMs: number): number {
+    const row = this.db
+      .prepare('SELECT COALESCE(SUM(bet_cents), 0) AS total FROM bets WHERE user_id = ? AND created_at >= ?')
+      .get(userId, sinceMs) as { total: number };
+    return row.total ?? 0;
+  }
+
   public exportBackupSnapshot(): Record<string, unknown> {
     return {
       exportedAt: new Date().toISOString(),
@@ -764,7 +776,157 @@ export class CasinoDatabase {
       bets: this.db.prepare('SELECT * FROM bets ORDER BY created_at DESC LIMIT 5000').all(),
       deposits: this.db.prepare('SELECT * FROM deposits ORDER BY created_at DESC LIMIT 1000').all(),
       withdrawals: this.db.prepare('SELECT * FROM withdrawals ORDER BY created_at DESC LIMIT 1000').all(),
+      transactions: this.db.prepare('SELECT * FROM transactions ORDER BY id DESC LIMIT 2000').all(),
+      promo_codes: this.db.prepare('SELECT * FROM promo_codes').all(),
+      promo_redemptions: this.db.prepare('SELECT * FROM promo_redemptions').all(),
+      private_threads: this.db.prepare('SELECT * FROM private_threads').all(),
       bot_settings: this.db.prepare('SELECT * FROM bot_settings').all(),
     };
+  }
+
+  public importBackupSnapshot(snap: Record<string, unknown>): { usersRestored: number; betsRestored: number } {
+    return this.transaction(() => {
+      let usersRestored = 0;
+      let betsRestored = 0;
+
+      const users = Array.isArray(snap.users) ? (snap.users as Array<Record<string, any>>) : [];
+      const upsertUser = this.db.prepare(`
+        INSERT INTO users (
+          user_id, username, balance_cents, vault_cents, wagered_cents, won_cents,
+          deposited_cents, withdrawn_cents, wager_req_cents, rakeback_cents, rakeback_micro,
+          client_seed, server_seed, server_seed_hash, nonce, frozen, freeze_reason,
+          self_excluded_until, last_daily_at, daily_streak, last_weekly_at, last_monthly_at,
+          referred_by, referral_code, claimed_ranks, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+          username=excluded.username,
+          balance_cents=excluded.balance_cents,
+          vault_cents=excluded.vault_cents,
+          wagered_cents=excluded.wagered_cents,
+          won_cents=excluded.won_cents,
+          deposited_cents=excluded.deposited_cents,
+          withdrawn_cents=excluded.withdrawn_cents,
+          wager_req_cents=excluded.wager_req_cents,
+          rakeback_cents=excluded.rakeback_cents,
+          rakeback_micro=excluded.rakeback_micro,
+          client_seed=excluded.client_seed,
+          server_seed=excluded.server_seed,
+          server_seed_hash=excluded.server_seed_hash,
+          nonce=excluded.nonce,
+          frozen=excluded.frozen,
+          freeze_reason=excluded.freeze_reason,
+          self_excluded_until=excluded.self_excluded_until,
+          last_daily_at=excluded.last_daily_at,
+          daily_streak=excluded.daily_streak,
+          last_weekly_at=excluded.last_weekly_at,
+          last_monthly_at=excluded.last_monthly_at,
+          referred_by=excluded.referred_by,
+          claimed_ranks=excluded.claimed_ranks
+      `);
+
+      for (const u of users) {
+        if (!u?.user_id) continue;
+        upsertUser.run(
+          String(u.user_id),
+          String(u.username ?? 'Player'),
+          Number(u.balance_cents ?? 0),
+          Number(u.vault_cents ?? 0),
+          Number(u.wagered_cents ?? 0),
+          Number(u.won_cents ?? 0),
+          Number(u.deposited_cents ?? 0),
+          Number(u.withdrawn_cents ?? 0),
+          Number(u.wager_req_cents ?? 0),
+          Number(u.rakeback_cents ?? 0),
+          Number(u.rakeback_micro ?? 0),
+          String(u.client_seed ?? randomHex(12)),
+          String(u.server_seed ?? randomHex(32)),
+          String(u.server_seed_hash ?? sha256(randomHex(32))),
+          Number(u.nonce ?? 0),
+          Number(u.frozen ?? 0),
+          u.freeze_reason ?? null,
+          Number(u.self_excluded_until ?? 0),
+          Number(u.last_daily_at ?? 0),
+          Number(u.daily_streak ?? 0),
+          Number(u.last_weekly_at ?? 0),
+          Number(u.last_monthly_at ?? 0),
+          u.referred_by ?? null,
+          String(u.referral_code ?? `REF-${String(u.user_id).slice(-4)}${randomHex(2).toUpperCase()}`),
+          String(u.claimed_ranks ?? '[]'),
+          Number(u.created_at ?? Date.now()),
+        );
+        usersRestored++;
+      }
+
+      const bets = Array.isArray(snap.bets) ? (snap.bets as Array<Record<string, any>>) : [];
+      const upsertBet = this.db.prepare(`
+        INSERT OR IGNORE INTO bets (
+          id, user_id, game, bet_cents, payout_cents, multiplier, outcome,
+          client_seed, server_seed, server_seed_hash, nonce, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const b of bets) {
+        if (!b?.id || !b?.user_id) continue;
+        upsertBet.run(
+          String(b.id),
+          String(b.user_id),
+          String(b.game ?? 'unknown'),
+          Number(b.bet_cents ?? 0),
+          Number(b.payout_cents ?? 0),
+          Number(b.multiplier ?? 0),
+          String(b.outcome ?? 'loss'),
+          String(b.client_seed ?? ''),
+          String(b.server_seed ?? ''),
+          String(b.server_seed_hash ?? ''),
+          Number(b.nonce ?? 0),
+          b.details_json ?? null,
+          Number(b.created_at ?? Date.now()),
+        );
+        betsRestored++;
+      }
+
+      const deposits = Array.isArray(snap.deposits) ? (snap.deposits as Array<Record<string, any>>) : [];
+      const upsertDep = this.db.prepare(`
+        INSERT OR IGNORE INTO deposits (
+          id, user_id, coin, amount_cents, crypto_amount, address, invoice_url, status, tx_hash, credited, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const d of deposits) {
+        if (!d?.id || !d?.user_id) continue;
+        upsertDep.run(
+          String(d.id),
+          String(d.user_id),
+          String(d.coin ?? 'ltc'),
+          Number(d.amount_cents ?? 0),
+          String(d.crypto_amount ?? '0'),
+          d.address ?? null,
+          d.invoice_url ?? null,
+          String(d.status ?? 'pending'),
+          d.tx_hash ?? null,
+          Number(d.credited ?? 0),
+          Number(d.created_at ?? Date.now()),
+          Number(d.updated_at ?? Date.now()),
+        );
+      }
+
+      const settings = Array.isArray(snap.bot_settings) ? (snap.bot_settings as Array<Record<string, any>>) : [];
+      const upsertSetting = this.db.prepare(
+        'INSERT OR IGNORE INTO bot_settings (key, value) VALUES (?, ?)',
+      );
+      for (const s of settings) {
+        if (s?.key) upsertSetting.run(String(s.key), String(s.value ?? ''));
+      }
+
+      const threads = Array.isArray(snap.private_threads) ? (snap.private_threads as Array<Record<string, any>>) : [];
+      const upsertThread = this.db.prepare(
+        'INSERT OR IGNORE INTO private_threads (thread_id, owner_id, guild_id, created_at) VALUES (?, ?, ?, ?)',
+      );
+      for (const t of threads) {
+        if (t?.thread_id && t?.owner_id) {
+          upsertThread.run(String(t.thread_id), String(t.owner_id), String(t.guild_id ?? ''), Number(t.created_at ?? Date.now()));
+        }
+      }
+
+      return { usersRestored, betsRestored };
+    });
   }
 }

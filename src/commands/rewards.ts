@@ -85,53 +85,96 @@ export const dailyCommand: CommandModule = {
 };
 
 export const weeklyCommand: CommandModule = {
-  data: new SlashCommandBuilder().setName('weekly').setDescription('Claim your weekly wager-scaled bonus'),
+  data: new SlashCommandBuilder().setName('weekly').setDescription('Claim 35 Chips + 5% of your 7-day wager every 7 days'),
   async execute(interaction, ctx) {
     const now = Date.now();
     const weekMs = 7 * 24 * 60 * 60 * 1000;
 
     await ctx.db.withUserLock(interaction.user.id, async () => {
       const user = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
-      if (now - user.last_weekly_at < weekMs) {
-        const nextTs = Math.floor((user.last_weekly_at + weekMs) / 1000);
-        await interaction.reply({ content: `Weekly bonus available <t:${nextTs}:R>.`, ephemeral: true });
+      const refAt = user.last_weekly_at > 0 ? user.last_weekly_at : user.created_at;
+      if (now - refAt < weekMs) {
+        const nextTs = Math.floor((refAt + weekMs) / 1000);
+        await interaction.reply({
+          content: `Weekly bonus unlocks <t:${nextTs}:R> (available once every 7 days).`,
+          ephemeral: true,
+        });
         return;
       }
-      const rank = ctx.db.getCurrentRank(user.wagered_cents);
-      const rewardCents = 500 + (rank ? Math.floor(rank.bonusCents * 0.15) : 0);
+
+      const weeklyWager = ctx.db.getUserWageredSince(interaction.user.id, now - weekMs);
+      const wagerBonus = Math.floor(weeklyWager * 0.05);
+      const rewardCents = 35 + wagerBonus;
+
       const newBal = ctx.db.transaction(() => {
         ctx.db.db
           .prepare('UPDATE users SET last_weekly_at = ?, wager_req_cents = wager_req_cents + ? WHERE user_id = ?')
           .run(now, rewardCents, interaction.user.id);
-        return ctx.db.adjustBalance(interaction.user.id, rewardCents, 'weekly', 'Weekly VIP Bonus');
+        return ctx.db.adjustBalance(interaction.user.id, rewardCents, 'weekly', 'Weekly Bonus (35 + 5% Wager)');
       });
-      await interaction.reply(`Claimed **${formatMoney(rewardCents)}** weekly bonus! Balance: **${formatMoney(newBal)}**.`);
+
+      const embed = new EmbedBuilder()
+        .setColor(0x22c55e)
+        .setTitle('📅 Weekly Bonus Claimed')
+        .setDescription(
+          [
+            `**Base Weekly:** 35 Chips`,
+            `**5% Weekly Wager Bonus:** +${formatMoney(wagerBonus)} (from **${formatMoney(weeklyWager)}** wagered in 7d)`,
+            `**Total Credited:** **${formatMoney(rewardCents)}**`,
+            `**New Balance:** ${formatMoney(newBal)}`,
+          ].join('\n'),
+        );
+      await interaction.reply({ embeds: [embed] });
     });
   },
 };
 
 export const monthlyCommand: CommandModule = {
-  data: new SlashCommandBuilder().setName('monthly').setDescription('Claim your monthly VIP bonus'),
+  data: new SlashCommandBuilder().setName('monthly').setDescription('Claim 5% of your 30-day wagered amount every 30 days'),
   async execute(interaction, ctx) {
     const now = Date.now();
     const monthMs = 30 * 24 * 60 * 60 * 1000;
 
     await ctx.db.withUserLock(interaction.user.id, async () => {
       const user = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
-      if (now - user.last_monthly_at < monthMs) {
-        const nextTs = Math.floor((user.last_monthly_at + monthMs) / 1000);
-        await interaction.reply({ content: `Monthly bonus available <t:${nextTs}:R>.`, ephemeral: true });
+      const refAt = user.last_monthly_at > 0 ? user.last_monthly_at : user.created_at;
+      if (now - refAt < monthMs) {
+        const nextTs = Math.floor((refAt + monthMs) / 1000);
+        await interaction.reply({
+          content: `Monthly bonus unlocks <t:${nextTs}:R> (available once every 30 days).`,
+          ephemeral: true,
+        });
         return;
       }
-      const rank = ctx.db.getCurrentRank(user.wagered_cents);
-      const rewardCents = 2_000 + (rank ? Math.floor(rank.bonusCents * 0.4) : 0);
+
+      const monthlyWager = ctx.db.getUserWageredSince(interaction.user.id, now - monthMs);
+      const rewardCents = Math.floor(monthlyWager * 0.05);
+      if (rewardCents < 1) {
+        await interaction.reply({
+          content: `You need at least **20 Chips** wagered over the last 30 days to claim 5% monthly wager cashback! (Current 30d wager: **${formatMoney(monthlyWager)}**)`,
+          ephemeral: true,
+        });
+        return;
+      }
+
       const newBal = ctx.db.transaction(() => {
         ctx.db.db
           .prepare('UPDATE users SET last_monthly_at = ?, wager_req_cents = wager_req_cents + ? WHERE user_id = ?')
           .run(now, rewardCents, interaction.user.id);
-        return ctx.db.adjustBalance(interaction.user.id, rewardCents, 'monthly', 'Monthly VIP Bonus');
+        return ctx.db.adjustBalance(interaction.user.id, rewardCents, 'monthly', 'Monthly Bonus (5% Wager)');
       });
-      await interaction.reply(`Claimed **${formatMoney(rewardCents)}** monthly bonus! Balance: **${formatMoney(newBal)}**.`);
+
+      const embed = new EmbedBuilder()
+        .setColor(0xa855f7)
+        .setTitle('🗓️ Monthly Wager Cashback Claimed')
+        .setDescription(
+          [
+            `**30-Day Wager:** ${formatMoney(monthlyWager)}`,
+            `**5% Monthly Reward:** **${formatMoney(rewardCents)}**`,
+            `**New Balance:** ${formatMoney(newBal)}`,
+          ].join('\n'),
+        );
+      await interaction.reply({ embeds: [embed] });
     });
   },
 };

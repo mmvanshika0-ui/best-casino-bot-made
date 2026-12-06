@@ -1,4 +1,4 @@
-import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { AttachmentBuilder, Client, Events, GatewayIntentBits } from 'discord.js';
 import { allCommands } from './commandRegistry.js';
 import { handleThreadButtonInteraction } from './commands/common.js';
 import { handleRankClaimButton } from './commands/rankHelper.js';
@@ -32,14 +32,32 @@ async function main(): Promise<void> {
   const commandMap = new Map<string, CommandModule>(allCommands.map((c) => [c.data.name, c]));
   const ctx: BotContext = { db, apirone, client };
 
-  const shutdown = (sig: string) => {
-    console.log(`[System] Received ${sig}, checkpointing SQLite and shutting down...`);
+  const uploadCloudBackup = async () => {
+    if (!config.backupChannelId || db.getUserCount() === 0) return;
+    try {
+      const ch = await client.channels.fetch(config.backupChannelId).catch(() => null);
+      if (!ch || !('send' in ch)) return;
+      const snap = db.exportBackupSnapshot();
+      const buf = Buffer.from(JSON.stringify(snap), 'utf8');
+      const att = new AttachmentBuilder(buf, { name: `hokas-backup-${Date.now()}.json` });
+      await (ch as any).send({
+        content: `Auto-Backup • ${(snap.users as unknown[]).length} users • ${snap.betsCount} bets`,
+        files: [att],
+      });
+    } catch {
+      // ignore backup upload errors
+    }
+  };
+
+  const shutdown = async (sig: string) => {
+    console.log(`[System] Received ${sig}, backing up and checkpointing SQLite...`);
+    await uploadCloudBackup().catch(() => {});
     db.close();
     client.destroy();
     process.exit(0);
   };
-  process.once('SIGINT', () => shutdown('SIGINT'));
-  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => void shutdown('SIGINT'));
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
 
   startWebhookServer(db, apirone, async (userId, amountCents, coin, invoiceId) => {
     try {
@@ -55,6 +73,37 @@ async function main(): Promise<void> {
   client.once(Events.ClientReady, async (readyClient) => {
     console.log(`[Discord] Logged in as ${readyClient.user.tag} (${commandMap.size} commands loaded)`);
     console.log(`[Apirone] Mode: ${config.apironeSandbox ? 'SANDBOX' : 'LIVE'} | Webhook URL: ${config.publicWebhookBaseUrl}`);
+
+    // Auto-restore from Discord BACKUP_CHANNEL_ID if DB started empty on a fresh container
+    if (config.backupChannelId && db.getUserCount() === 0) {
+      try {
+        const ch = await readyClient.channels.fetch(config.backupChannelId).catch(() => null);
+        if (ch && 'messages' in ch) {
+          const msgs = await (ch as any).messages.fetch({ limit: 15 });
+          for (const m of msgs.values()) {
+            const att = m.attachments?.find((a: any) => a.name?.startsWith('hokas-backup-') && a.name?.endsWith('.json'));
+            if (att) {
+              const res = await fetch(att.url);
+              if (res.ok) {
+                const snap = (await res.json()) as Record<string, unknown>;
+                const { usersRestored, betsRestored } = db.importBackupSnapshot(snap);
+                console.log(`[Backup] Auto-restored ${usersRestored} users and ${betsRestored} bets from BACKUP_CHANNEL_ID.`);
+                break;
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.error('[Backup] Auto-restore failed:', err);
+      }
+    }
+
+    if (config.backupChannelId) {
+      setInterval(() => {
+        void uploadCloudBackup();
+      }, 120_000).unref();
+    }
+
     if (config.autoDeployCommands && config.discordClientId) {
       try {
         await deploySlashCommands();

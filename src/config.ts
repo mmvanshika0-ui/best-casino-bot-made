@@ -238,6 +238,7 @@ export const config = {
     .filter(Boolean),
   adminRoleId: process.env.ADMIN_ROLE_ID ?? '',
   dbPath: resolveDbPath(),
+  backupChannelId: (process.env.BACKUP_CHANNEL_ID ?? '').trim(),
   webhookHost: process.env.WEBHOOK_HOST ?? '0.0.0.0',
   webhookPort: Number(process.env.PORT ?? process.env.WEBHOOK_PORT ?? 8787),
   publicWebhookBaseUrl: normalizeWebhookBaseUrl(),
