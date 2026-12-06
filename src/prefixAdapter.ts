@@ -53,6 +53,7 @@ export const COMMAND_ALIASES: Record<string, string> = {
   bets: 'history',
   rules: 'tos',
   terms: 'tos',
+  game: 'games',
 };
 
 const COIN_SHORTCUTS: Record<string, string> = {
@@ -324,6 +325,7 @@ function usageHint(cmdName: string): string {
     tip: 'Usage: `.tip <@user> <chips>` (or `.tip <chips> <@user>` or reply `.tip <chips>`)',
     history: 'Usage: `.history [page]`',
     tos: 'Usage: `.tos`',
+    games: 'Usage: `.games`',
     convert: 'Usage: `.convert <coin> <amount_usd>`',
     coinflip: 'Usage: `.cf <bet> <heads|tails>` (or `.cf 5 h`)',
     dice: 'Usage: `.dice <bet> <over|under> <target>` (e.g. `.dice 5 under 50`)',

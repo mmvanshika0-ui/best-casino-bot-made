@@ -25,8 +25,9 @@ import {
 } from '../config.js';
 import type { DepositRecord, WithdrawalRecord } from '../db/database.js';
 import {
+  getCoinIconBuffer,
   renderBalanceCardImage,
-  renderDepositInvoiceCardImage,
+  renderDepositQrCardImage,
   renderHouseBalanceImage,
   renderProfileCardImage,
   renderTipCardImage,
@@ -35,8 +36,28 @@ import type { BotContext, CommandModule } from '../types.js';
 import { scheduleAutoDelete } from '../utils/autoDelete.js';
 import { decorateEmbedPayload } from '../utils/embedDecorator.js';
 
+const COIN_BADGE: Record<string, string> = {
+  ltc: 'Ł',
+  trx: '◈',
+  'usdt@trx': '₮',
+  'usdt@bnb': '₮',
+  'usdt@ton': '₮',
+  doge: 'Ð',
+  btc: '₿',
+  eth: 'Ξ',
+  bnb: '◆',
+  gram: '💎',
+};
+
+function coinLabel(code: string): string {
+  const meta = COIN_CATALOG[code];
+  const sym = COIN_BADGE[code] ?? '';
+  const prefix = sym ? `${sym} ` : '';
+  return meta.network === meta.name ? `${prefix}${meta.symbol}` : `${prefix}${meta.symbol} (${meta.network})`;
+}
+
 const coinChoices = config.supportedCoins.map((c) => ({
-  name: `${COIN_CATALOG[c].symbol} (${COIN_CATALOG[c].network})`,
+  name: coinLabel(c),
   value: c,
 }));
 
@@ -156,9 +177,7 @@ function buildCoinPickerRows(prefix: string): ActionRowBuilder<ButtonBuilder>[] 
     const chunk = config.supportedCoins.slice(i, i + 4);
     const row = new ActionRowBuilder<ButtonBuilder>();
     for (const c of chunk) {
-      const meta = COIN_CATALOG[c];
-      const label = meta.network === meta.name ? meta.symbol : `${meta.symbol} (${meta.network})`;
-      row.addComponents(new ButtonBuilder().setCustomId(`${prefix}:${c}`).setLabel(label).setStyle(ButtonStyle.Primary));
+      row.addComponents(new ButtonBuilder().setCustomId(`${prefix}:${c}`).setLabel(coinLabel(c)).setStyle(ButtonStyle.Primary));
     }
     rows.push(row);
   }
@@ -196,17 +215,18 @@ async function sendDmWithJumpButton(
   );
 }
 
-async function executeDepositToDm(
+async function buildDepositDmPayload(
   user: User,
   coin: string,
   amountCents: number,
   ctx: BotContext,
-): Promise<{ serverEmbed: EmbedBuilder; components: ActionRowBuilder<ButtonBuilder>[] }> {
+) {
   const invoice = await ctx.apirone.createDepositInvoice(ctx.db, user.id, coin, amountCents);
   const meta = COIN_CATALOG[coin];
   const usdText = formatUsd(chipsToUsd(invoice.amountCents));
 
-  const cashierPng = renderDepositInvoiceCardImage({
+  const qrPng = await renderDepositQrCardImage({
+    coinCode: coin,
     coinSymbol: meta.symbol,
     coinNetwork: meta.network,
     coinColor: meta.color,
@@ -215,50 +235,92 @@ async function executeDepositToDm(
     invoiceId: invoice.invoiceId,
     address: invoice.address,
   });
-  const cashierAttachment = new AttachmentBuilder(cashierPng, { name: 'deposit-cashier.png' });
+
+  const files: AttachmentBuilder[] = [new AttachmentBuilder(qrPng, { name: 'deposit-qr.png' })];
+  const coinBuf = getCoinIconBuffer(coin);
+  if (coinBuf) {
+    files.push(new AttachmentBuilder(coinBuf, { name: 'coin-icon.png' }));
+  }
 
   const dmEmbed = new EmbedBuilder()
     .setColor(meta.color as `#${string}`)
-    .setTitle(`💎 HOKAS BET • VIP Crypto Deposit (${meta.symbol})`)
+    .setTitle(`${coinLabel(coin)} • Deposit`)
     .setDescription(
       [
-        `Your dedicated **${meta.name} (${meta.network})** deposit invoice is ready!`,
-        'Chips credit **automatically** to your casino balance once confirmed on-chain.',
+        `Send **${invoice.cryptoAmount} ${meta.symbol}** (${usdText} USD → **+${formatMoney(invoice.amountCents)}**) to the address below:`,
         '',
-        `**📋 Copy Deposit Address:**`,
+        `**💳 Deposit Address (${meta.network}):**`,
         `\`\`\`\n${invoice.address}\n\`\`\``,
+        `# 🔗 [**OPEN APIRONE CHECKOUT**](${invoice.invoiceUrl})`,
         invoice.sandbox
-          ? `\n🧪 *Sandbox Mode: Run \`.admin credit-invoice ${invoice.invoiceId}\` to test instant auto-crediting.*`
+          ? `\n🧪 *Sandbox Mode: Run \`.admin credit-invoice ${invoice.invoiceId}\` to test instant crediting.*`
           : '',
       ]
         .filter(Boolean)
         .join('\n'),
     )
     .addFields(
-      { name: '🪙 Send Exact Amount', value: `\`${invoice.cryptoAmount} ${meta.symbol}\`\n(${usdText} USD)`, inline: true },
+      { name: '💎 Amount', value: `\`${invoice.cryptoAmount} ${meta.symbol}\`\n(${usdText})`, inline: true },
       { name: '🎰 You Receive', value: `**+${formatMoney(invoice.amountCents)}**\n(\`$0.01 = 2 Chips\`)`, inline: true },
       { name: '🆔 Invoice ID', value: `\`${invoice.invoiceId}\`\nPlaythrough: **${config.playthroughMultiplier}x**`, inline: true },
     )
-    .setImage('attachment://deposit-cashier.png')
-    .setFooter({ text: `HOKAS BET Cashier • Use .ds ${invoice.invoiceId} to check status` });
+    .setImage('attachment://deposit-qr.png')
+    .setFooter({ text: `HOKAS BET • Use .ds ${invoice.invoiceId} to check status` });
 
-  const dmCheckoutRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setLabel('Open Apirone Checkout').setStyle(ButtonStyle.Link).setURL(invoice.invoiceUrl),
+  if (coinBuf) {
+    dmEmbed.setThumbnail('attachment://coin-icon.png');
+  }
+
+  const dmActionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`dep_copy:${invoice.invoiceId}`)
+      .setLabel('📋 Copy Address')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setLabel('🌐 Open Apirone Checkout')
+      .setStyle(ButtonStyle.Link)
+      .setURL(invoice.invoiceUrl),
   );
 
-  const dmRow = await sendDmWithJumpButton(
-    user,
-    dmEmbed,
-    'Open Deposit in DMs',
-    undefined,
-    [cashierAttachment],
-    [dmCheckoutRow],
+  return {
+    invoice,
+    dmPayload: decorateEmbedPayload({
+      embeds: [dmEmbed],
+      files,
+      components: [dmActionRow],
+    }),
+  };
+}
+
+async function executeDepositToDm(
+  user: User,
+  coin: string,
+  amountCents: number,
+  ctx: BotContext,
+): Promise<{ serverEmbed: EmbedBuilder; components: ActionRowBuilder<ButtonBuilder>[] }> {
+  const { invoice, dmPayload } = await buildDepositDmPayload(user, coin, amountCents, ctx);
+  const meta = COIN_CATALOG[coin];
+  const usdText = formatUsd(chipsToUsd(invoice.amountCents));
+
+  let dmUrl: string;
+  try {
+    const dmMsg = await user.send(dmPayload as any);
+    dmUrl = dmMsg.url;
+  } catch {
+    throw new Error(
+      'I could not send you a DM. Please enable **Direct Messages from server members** in your Discord Privacy Settings and try again.',
+    );
+  }
+
+  const dmRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setLabel('Open Deposit in DMs').setStyle(ButtonStyle.Link).setURL(dmUrl),
   );
+
   const serverEmbed = new EmbedBuilder()
     .setColor(0x22c55e)
-    .setTitle(`💎 Deposit Invoice Sent to DMs • ${meta.symbol}`)
+    .setTitle(`💎 Deposit Sent to Your DMs • ${coinLabel(coin)}`)
     .setDescription(
-      `<@${user.id}>, your **${usdText} → +${formatMoney(invoice.amountCents)}** (**${meta.symbol} / ${meta.network}**) cashier card was sent to your DMs!\nClick the button below to jump straight to your DM message.`,
+      `<@${user.id}>, your **${usdText} → +${formatMoney(invoice.amountCents)}** deposit QR code, address & checkout link were sent to your DMs!`,
     );
 
   return { serverEmbed, components: [dmRow] };
@@ -432,19 +494,19 @@ export const depositCommand: CommandModule = {
       return;
     }
 
-    // Interactive Deposit UI with crypto selection buttons
+    // DM-First Interactive Deposit UI: send coin picker directly to user's DMs!
     const prices = await ctx.apirone.getPricesUsd();
     const rateLines = config.supportedCoins
-      .map((c) => `• **${COIN_CATALOG[c].symbol} (${COIN_CATALOG[c].network})** — \`$${(prices[c] ?? 1).toLocaleString('en-US', { maximumFractionDigits: 4 })}\``)
+      .map((c) => `• **${coinLabel(c)}** — \`$${(prices[c] ?? 1).toLocaleString('en-US', { maximumFractionDigits: 4 })}\``)
       .join('\n');
 
     const minUsdStr = formatUsd(chipsToUsd(config.minDepositCents));
     const pickerEmbed = new EmbedBuilder()
-      .setColor(0x38bdf8)
-      .setTitle('HOKAS BET • Select Deposit Cryptocurrency')
+      .setColor(0xa855f7)
+      .setTitle('💎 HOKAS BET • Select Deposit Cryptocurrency')
       .setDescription(
         [
-          `Choose a coin below to receive your instant Apirone deposit address in **DMs**.`,
+          'Click a cryptocurrency below to get your **QR Code**, **Deposit Address**, and **Apirone Checkout Link**!',
           `**Exchange Rate:** \`$0.01 = 2 Chips\` (\`$1.00 = 200 Chips\`)`,
           `**Minimum Deposit:** ${minUsdStr} (**${formatMoney(config.minDepositCents)}**)`,
           `**Playthrough Requirement:** ${config.playthroughMultiplier}x deposit`,
@@ -454,18 +516,39 @@ export const depositCommand: CommandModule = {
       )
       .setFooter({ text: 'HOKAS BET • Instant Crypto Cashier' });
 
-    const msg = await interaction.reply({
-      embeds: [pickerEmbed],
-      components: buildCoinPickerRows(`dep_coin_${interaction.id}`),
-      fetchReply: true,
-    });
+    await interaction.deferReply();
 
-    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
+    let dmMsg;
+    try {
+      dmMsg = await interaction.user.send(
+        decorateEmbedPayload({
+          embeds: [pickerEmbed],
+          components: buildCoinPickerRows(`dep_coin_${interaction.id}`),
+        }) as any,
+      );
+    } catch {
+      await interaction.editReply({
+        content:
+          'I could not send you a DM. Please enable **Direct Messages from server members** in your Discord Privacy Settings and run `.depo` again.',
+      });
+      return;
+    }
+
+    const serverEmbed = new EmbedBuilder()
+      .setColor(0xa855f7)
+      .setTitle('📩 Deposit Menu Sent to Your DMs')
+      .setDescription(
+        `<@${interaction.user.id}>, check your DMs to choose your cryptocurrency and get your deposit QR code & address!`,
+      );
+    const jumpRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setLabel('Open Deposit in DMs').setStyle(ButtonStyle.Link).setURL(dmMsg.url),
+    );
+    await interaction.editReply({ embeds: [serverEmbed], components: [jumpRow] });
+
+    const collector = dmMsg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 600_000 });
     collector.on('collect', async (btn) => {
-      if (btn.user.id !== interaction.user.id) {
-        await btn.reply({ content: 'Run `.depo` or `/deposit` to start your own deposit.', ephemeral: true });
-        return;
-      }
+      if (btn.user.id !== interaction.user.id) return;
+      if (!btn.customId.startsWith(`dep_coin_${interaction.id}:`)) return;
 
       const selectedCoin = btn.customId.split(':').pop()!;
       if (amountRaw !== null) {
@@ -480,10 +563,10 @@ export const depositCommand: CommandModule = {
         collector.stop('done');
         await btn.deferUpdate();
         try {
-          const { serverEmbed, components } = await executeDepositToDm(interaction.user, selectedCoin, amountChips, ctx);
-          await msg.edit({ embeds: [serverEmbed], components });
+          const { dmPayload } = await buildDepositDmPayload(interaction.user, selectedCoin, amountChips, ctx);
+          await dmMsg.edit(dmPayload as any);
         } catch (err) {
-          await msg.edit({ content: err instanceof Error ? err.message : 'Deposit failed.', embeds: [], components: [] });
+          await dmMsg.edit({ content: err instanceof Error ? err.message : 'Deposit failed.', embeds: [], components: [] });
         }
         return;
       }
@@ -501,7 +584,7 @@ export const depositCommand: CommandModule = {
 
       try {
         const submit = await btn.awaitModalSubmit({
-          time: 60_000,
+          time: 120_000,
           filter: (m) => m.customId === modalId && m.user.id === interaction.user.id,
         });
         const amtNum = Number(submit.fields.getTextInputValue('usd_amount').replace(/^\$/, '').trim());
@@ -514,18 +597,20 @@ export const depositCommand: CommandModule = {
           return;
         }
         collector.stop('done');
-        await submit.deferReply({ ephemeral: true });
-        const { serverEmbed, components } = await executeDepositToDm(interaction.user, selectedCoin, amountChips, ctx);
-        await msg.edit({ embeds: [serverEmbed], components });
-        await submit.editReply({ content: 'Deposit details sent to your DMs!', components });
-      } catch {
-        // Modal timed out or failed silently
+        await submit.deferUpdate();
+        const { dmPayload } = await buildDepositDmPayload(interaction.user, selectedCoin, amountChips, ctx);
+        await dmMsg.edit(dmPayload as any);
+      } catch (err) {
+        // Modal timed out or failed
+        if (err instanceof Error && !/time/i.test(err.message)) {
+          await dmMsg.edit({ content: `Deposit error: ${err.message}`, embeds: [], components: [] }).catch(() => {});
+        }
       }
     });
 
     collector.on('end', async (_, reason) => {
       if (reason === 'time') {
-        await msg.edit({ components: [] }).catch(() => {});
+        await dmMsg.edit({ components: [] }).catch(() => {});
       }
     });
   },

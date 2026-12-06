@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import QRCode from 'qrcode';
 import { chipsToUsd, formatChips, formatMoney, formatUsd, formatUsdCents, RANK_TIERS, type RankTier } from '../config.js';
 import type { HouseCoinBalance } from '../services/apirone.js';
 import {
@@ -22,7 +23,45 @@ const ASSET_FILES: Record<string, string> = {
   COIN_HEADS: 'coin_heads.jpg',
   COIN_TAILS: 'coin_tails.jpg',
   CHIP_ICON: 'chip.png',
+  BOMB: 'bomb.png',
 };
+
+const COIN_ICON_FILE: Record<string, string> = {
+  ltc: 'ltc.png',
+  trx: 'trx.png',
+  'usdt@trx': 'usdt.png',
+  'usdt@bnb': 'usdt.png',
+  'usdt@ton': 'usdt.png',
+  doge: 'doge.png',
+  btc: 'btc.png',
+  eth: 'eth.png',
+  bnb: 'bnb.png',
+  gram: 'ton.png',
+};
+
+export function getCoinIconBuffer(coinCode: string): Buffer | null {
+  const file = COIN_ICON_FILE[coinCode.toLowerCase()];
+  if (!file) return null;
+  const candidates = [
+    path.resolve(process.cwd(), 'assets', 'coins', file),
+    path.resolve(import.meta.dirname, '..', '..', 'assets', 'coins', file),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return fs.readFileSync(p);
+  }
+  return null;
+}
+
+function getCoinIconUri(coinCode: string): string | null {
+  const key = `COIN_${coinCode.toLowerCase()}`;
+  const cached = assetUriCache.get(key);
+  if (cached) return cached;
+  const buf = getCoinIconBuffer(coinCode);
+  if (!buf) return null;
+  const uri = `data:image/png;base64,${buf.toString('base64')}`;
+  assetUriCache.set(key, uri);
+  return uri;
+}
 
 const assetUriCache = new Map<string, string>();
 let cachedDividerLinePng: Buffer | null = null;
@@ -177,6 +216,57 @@ export function renderDepositInvoiceCardImage(params: {
   return renderSvgToPng(svgShell(width, height, params.coinColor, body), width);
 }
 
+export async function renderDepositQrCardImage(params: {
+  coinCode: string;
+  coinSymbol: string;
+  coinNetwork: string;
+  coinColor: string;
+  cryptoAmount: string;
+  amountChips: number;
+  invoiceId: string;
+  address: string;
+}): Promise<Buffer> {
+  const width = 820;
+  const height = 350;
+  const usdStr = formatUsd(chipsToUsd(params.amountChips));
+  const chipsStr = formatChips(params.amountChips);
+  const coinUri = getCoinIconUri(params.coinCode);
+
+  const qrUri = await QRCode.toDataURL(params.address, {
+    width: 220,
+    margin: 2,
+    color: { dark: '#0B0418', light: '#FFFFFF' },
+  });
+
+  const coinBadge = coinUri
+    ? `<image href="${coinUri}" x="364" y="128" width="44" height="44" preserveAspectRatio="xMidYMid meet"/>`
+    : `<circle cx="386" cy="150" r="22" fill="${params.coinColor}" fill-opacity="0.22" stroke="${params.coinColor}" stroke-width="2"/>
+       <text x="386" y="156" text-anchor="middle" fill="#FAF5FF" font-size="13" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.coinSymbol)}</text>`;
+
+  const body = `
+    ${headerBar(width, `VIP DEPOSIT • ${params.coinSymbol} (${params.coinNetwork})`, `Scan QR Code or copy wallet address below`, 'AUTO-CREDIT', params.coinColor)}
+
+    <!-- White rounded QR Code Container -->
+    <rect x="44" y="110" width="212" height="212" rx="18" fill="#FFFFFF" stroke="${params.coinColor}" stroke-width="3"/>
+    <image href="${qrUri}" x="52" y="118" width="196" height="196" preserveAspectRatio="xMidYMid meet"/>
+
+    <!-- Right Info Cards -->
+    <rect x="280" y="110" width="504" height="102" rx="16" fill="#120724" stroke="${params.coinColor}" stroke-opacity="0.7" stroke-width="1.8"/>
+    <text x="304" y="140" fill="#C4B5FD" font-size="12" font-weight="800" letter-spacing="1" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">SEND EXACT AMOUNT</text>
+    ${coinBadge}
+    <text x="422" y="160" fill="#FAF5FF" font-size="26" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.cryptoAmount)} ${escapeXml(params.coinSymbol)}</text>
+    <text x="422" y="188" fill="#94A3B8" font-size="14" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">≈ ${escapeXml(usdStr)} USD • ${escapeXml(params.coinNetwork)}</text>
+
+    <rect x="280" y="226" width="504" height="96" rx="16" fill="#120724" stroke="#22C55E" stroke-opacity="0.7" stroke-width="1.8"/>
+    <text x="304" y="256" fill="#C4B5FD" font-size="12" font-weight="800" letter-spacing="1" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">CHIPS CREDITED</text>
+    <text x="304" y="294" fill="#22C55E" font-size="28" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">+${escapeXml(chipsStr)}</text>
+    <text x="762" y="264" text-anchor="end" fill="#9CA3AF" font-size="12" font-weight="700" font-family="DejaVu Sans Mono, Consolas, monospace">ID: ${escapeXml(params.invoiceId)}</text>
+    <text x="762" y="292" text-anchor="end" fill="#C4B5FD" font-size="12.5" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">$0.01 = 2 Chips • 10x Wager</text>
+  `;
+
+  return renderSvgToPng(svgShell(width, height, params.coinColor, body), width);
+}
+
 export function renderHouseBalanceImage(coins: HouseCoinBalance[], totalUsdCents: number, sandbox: boolean): Buffer {
   const width = 940;
   const cols = 2;
@@ -195,17 +285,22 @@ export function renderHouseBalanceImage(coins: HouseCoinBalance[], totalUsdCents
       const statusColor = c.status === 'online' ? '#22C55E' : c.status === 'low' ? '#F59E0B' : '#EF4444';
       const statusLabel = c.status === 'online' ? 'AVAILABLE' : c.status === 'low' ? 'LOW FUNDS' : 'EMPTY';
       const amtStr = c.cryptoAmount >= 100 ? c.cryptoAmount.toFixed(2) : c.cryptoAmount.toFixed(5);
+      const coinUri = getCoinIconUri(c.coin);
+      const iconSvg = coinUri
+        ? `<circle cx="${x + 38}" cy="${y + 46}" r="24" fill="${c.color}" fill-opacity="0.16" stroke="${c.color}" stroke-opacity="0.7" stroke-width="1.6"/>
+           <image href="${coinUri}" x="${x + 17}" y="${y + 25}" width="42" height="42" preserveAspectRatio="xMidYMid meet"/>`
+        : `<circle cx="${x + 38}" cy="${y + 46}" r="22" fill="${c.color}" fill-opacity="0.2" stroke="${c.color}" stroke-width="2"/>
+           <text x="${x + 38}" y="${y + 52}" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(c.symbol)}</text>`;
 
       return `
         <g>
-          <rect x="${x}" y="${y}" width="426" height="${cardH}" rx="14" fill="#111A2E" stroke="#1E293B" stroke-width="1.5"/>
-          <circle cx="${x + 38}" cy="${y + 46}" r="22" fill="${c.color}" fill-opacity="0.2" stroke="${c.color}" stroke-width="2"/>
-          <text x="${x + 38}" y="${y + 52}" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(c.symbol)}</text>
-          <text x="${x + 74}" y="${y + 38}" fill="#F8FAFC" font-size="17" font-weight="700" font-family="Segoe UI, Arial, sans-serif">${escapeXml(c.symbol)} <tspan fill="#64748B" font-size="13" font-weight="600">• ${escapeXml(c.network)}</tspan></text>
-          <text x="${x + 74}" y="${y + 64}" fill="#94A3B8" font-size="15" font-weight="600" font-family="Consolas, monospace">${escapeXml(amtStr)} ${escapeXml(c.symbol)}</text>
-          <text x="${x + 408}" y="${y + 39}" text-anchor="end" fill="#F8FAFC" font-size="18" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatUsdCents(c.usdValueCents))}</text>
+          <rect x="${x}" y="${y}" width="426" height="${cardH}" rx="14" fill="#120724" stroke="#2E1065" stroke-width="1.5"/>
+          ${iconSvg}
+          <text x="${x + 74}" y="${y + 38}" fill="#F8FAFC" font-size="17" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(c.symbol)} <tspan fill="#A78BFA" font-size="13" font-weight="600">• ${escapeXml(c.network)}</tspan></text>
+          <text x="${x + 74}" y="${y + 64}" fill="#94A3B8" font-size="15" font-weight="600" font-family="DejaVu Sans Mono, Consolas, monospace">${escapeXml(amtStr)} ${escapeXml(c.symbol)}</text>
+          <text x="${x + 408}" y="${y + 39}" text-anchor="end" fill="#F8FAFC" font-size="18" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatUsdCents(c.usdValueCents))}</text>
           <rect x="${x + 318}" y="${y + 52}" width="90" height="22" rx="11" fill="${statusColor}" fill-opacity="0.16" stroke="${statusColor}" stroke-opacity="0.5"/>
-          <text x="${x + 363}" y="${y + 67}" text-anchor="middle" fill="${statusColor}" font-size="11" font-weight="700" font-family="Segoe UI, Arial, sans-serif">${statusLabel}</text>
+          <text x="${x + 363}" y="${y + 67}" text-anchor="middle" fill="${statusColor}" font-size="11" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${statusLabel}</text>
         </g>
       `;
     })
@@ -213,14 +308,14 @@ export function renderHouseBalanceImage(coins: HouseCoinBalance[], totalUsdCents
 
   const body = `
     ${headerBar(width, 'HOUSE LIQUIDITY VAULT', 'Live Apirone balances available for /withdraw', sandbox ? 'SANDBOX MODE' : 'APIRONE LIVE', sandbox ? '#F59E0B' : '#22C55E')}
-    <rect x="36" y="106" width="${width - 72}" height="56" rx="14" fill="#0D1526" stroke="#1E293B" stroke-width="1.5"/>
-    <text x="58" y="140" fill="#94A3B8" font-size="15" font-weight="600" font-family="Segoe UI, Arial, sans-serif">TOTAL WITHDRAWABLE HOUSE FUNDS</text>
-    <text x="${width - 58}" y="142" text-anchor="end" fill="#38BDF8" font-size="26" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatUsdCents(totalUsdCents))}</text>
+    <rect x="36" y="106" width="${width - 72}" height="56" rx="14" fill="#120724" stroke="#2E1065" stroke-width="1.5"/>
+    <text x="58" y="140" fill="#C4B5FD" font-size="15" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">TOTAL WITHDRAWABLE HOUSE FUNDS</text>
+    <text x="${width - 58}" y="142" text-anchor="end" fill="#38BDF8" font-size="26" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatUsdCents(totalUsdCents))}</text>
     ${cards}
     ${footerBar(width, height, 'Powered by Apirone API v2 • Instant Crypto Liquidity', new Date().toUTCString().slice(0, 25))}
   `;
 
-  return renderSvgToPng(svgShell(width, height, '#38BDF8', body));
+  return renderSvgToPng(svgShell(width, height, '#A855F7', body));
 }
 
 export function renderRankProgressImage(params: {
@@ -1664,7 +1759,8 @@ export function renderTowersImage(params: {
 }): Buffer {
   const width = 900;
   const height = 490;
-  const accent = params.busted ? '#F43F5E' : params.finished ? '#22C55E' : '#38BDF8';
+  const accent = params.busted ? '#F43F5E' : params.finished ? '#22C55E' : '#A855F7';
+  const bombUri = getSlotIconUri('BOMB');
 
   const rowsSvg: string[] = [];
   for (let f = params.floors - 1; f >= 0; f--) {
@@ -1674,20 +1770,38 @@ export function renderTowersImage(params: {
     const pickedCol = params.picks[f];
     const bombCol = params.bombsPerFloor[f];
 
-    rowsSvg.push(`<text x="48" y="${y + 24}" fill="${isCurrent ? '#38BDF8' : '#64748B'}" font-size="13" font-weight="800" font-family="Consolas, monospace">F${f + 1}</text>`);
+    rowsSvg.push(`<text x="48" y="${y + 24}" fill="${isCurrent ? '#C084FC' : '#64748B'}" font-size="13" font-weight="800" font-family="DejaVu Sans Mono, Consolas, monospace">F${f + 1}</text>`);
 
     for (let c = 0; c < params.cols; c++) {
       const x = 94 + c * 92;
       const reveal = params.finished || f < params.currentFloor;
       const isBomb = reveal && c === bombCol;
       const isSafePick = pickedCol === c && c !== bombCol;
-      const fill = isBomb ? '#4C0519' : isSafePick ? '#064E3B' : isCurrent ? '#172554' : '#0F172A';
-      const stroke = isBomb ? '#F43F5E' : isSafePick ? '#22C55E' : isCurrent ? '#38BDF8' : '#1E293B';
-      const label = isBomb ? 'BOMB' : isSafePick ? 'SAFE' : isCurrent ? `TILE ${c + 1}` : '—';
-      const txtCol = isBomb ? '#FDA4AF' : isSafePick ? '#6EE7B7' : isCurrent ? '#93C5FD' : '#475569';
+      const fill = isBomb ? '#4C0519' : isSafePick ? '#064E3B' : isCurrent ? '#2E1065' : '#120724';
+      const stroke = isBomb ? '#F43F5E' : isSafePick ? '#22C55E' : isCurrent ? '#A855F7' : '#2E1065';
+
+      let cellContent = '';
+      if (isBomb) {
+        cellContent = bombUri
+          ? `<image href="${bombUri}" x="${x + 28}" y="${y + 2}" width="28" height="28" preserveAspectRatio="xMidYMid meet"/>`
+          : `<text x="${x + 42}" y="${y + 21}" text-anchor="middle" fill="#FDA4AF" font-size="12" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">BOMB</text>`;
+      } else if (isSafePick) {
+        const cx = x + 42;
+        const cy = y + 16;
+        cellContent = `
+          <polygon points="${cx - 10},${cy - 4} ${cx - 5},${cy - 10} ${cx + 5},${cy - 10} ${cx + 10},${cy - 4} ${cx},${cy + 10}" fill="#10B981" stroke="#A7F3D0" stroke-width="1.3"/>
+          <polygon points="${cx - 5},${cy - 10} ${cx + 5},${cy - 10} ${cx},${cy - 3}" fill="#6EE7B7"/>
+          <polygon points="${cx - 10},${cy - 4} ${cx + 10},${cy - 4} ${cx},${cy + 10}" fill="#059669" fill-opacity="0.7"/>
+        `;
+      } else {
+        const label = isCurrent ? `TILE ${c + 1}` : '—';
+        const txtCol = isCurrent ? '#E9D5FF' : '#475569';
+        cellContent = `<text x="${x + 42}" y="${y + 21}" text-anchor="middle" fill="${txtCol}" font-size="12" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${label}</text>`;
+      }
+
       rowsSvg.push(`
         <rect x="${x}" y="${y}" width="84" height="32" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>
-        <text x="${x + 42}" y="${y + 21}" text-anchor="middle" fill="${txtCol}" font-size="12" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${label}</text>
+        ${cellContent}
       `);
     }
   }
@@ -1695,14 +1809,14 @@ export function renderTowersImage(params: {
   const body = `
     ${headerBar(width, 'DRAGON TOWERS', `Climb ${params.floors} floors avoiding the hidden bomb`, params.busted ? 'BUSTED' : params.finished ? 'CASHED OUT' : `FLOOR ${params.currentFloor + 1}`, accent)}
     ${rowsSvg.join('')}
-    <rect x="496" y="114" width="368" height="312" rx="16" fill="#111A2E" stroke="#1E293B"/>
-    <text x="524" y="160" fill="#94A3B8" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">CURRENT MULTIPLIER</text>
-    <text x="524" y="210" fill="${accent}" font-size="44" font-weight="900" font-family="Segoe UI, Arial, sans-serif">${params.multiplier.toFixed(2)}x</text>
-    <text x="524" y="264" fill="#94A3B8" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">BET AMOUNT</text>
-    <text x="524" y="294" fill="#F8FAFC" font-size="22" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
-    <text x="524" y="346" fill="#94A3B8" font-size="13" font-weight="700" font-family="Segoe UI, Arial, sans-serif">CASH-OUT VALUE</text>
-    <text x="524" y="382" fill="#22C55E" font-size="28" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
-    ${footerBar(width, height, 'Pick a safe tile or Cash Out anytime', 'Provably Fair Tower')}
+    <rect x="496" y="114" width="368" height="312" rx="16" fill="#120724" stroke="#2E1065"/>
+    <text x="524" y="160" fill="#C4B5FD" font-size="13" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">CURRENT MULTIPLIER</text>
+    <text x="524" y="210" fill="${accent}" font-size="44" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.multiplier.toFixed(2)}x</text>
+    <text x="524" y="264" fill="#C4B5FD" font-size="13" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">BET AMOUNT</text>
+    <text x="524" y="294" fill="#FAF5FF" font-size="22" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
+    <text x="524" y="346" fill="#C4B5FD" font-size="13" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">CASH-OUT VALUE</text>
+    <text x="524" y="382" fill="#22C55E" font-size="28" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
+    ${footerBar(width, height, 'Green Diamond = Safe • Pick a tile or Cash Out anytime', 'Provably Fair Tower')}
   `;
   return renderSvgToPng(svgShell(width, height, accent, body));
 }

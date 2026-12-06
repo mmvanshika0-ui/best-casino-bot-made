@@ -444,8 +444,45 @@ export const tosCommand: CommandModule = {
   },
 };
 
+export const gamesCommand: CommandModule = {
+  data: new SlashCommandBuilder().setName('games').setDescription('Browse all 15 casino games with commands & payouts'),
+  async execute(interaction) {
+    const embed = new EmbedBuilder()
+      .setColor(0xa855f7)
+      .setTitle('🎮 HOKAS BET • All Casino Games (15)')
+      .setDescription(
+        [
+          '**🎡 Interactive & Animated Games**',
+          '• **Blackjack** — `.bj <bet>` / `/blackjack` (Hit / Stand / Double, Pays 3:2 on Natural 21)',
+          '• **Slots 3×3** — `.slots <bet>` / `/slots` (Animated 3D neon reels, up to 25x)',
+          '• **Crash** — `.crash <bet> [auto]` / `/crash` (Live rocket curve & Cash Out, up to 100x)',
+          '• **Roulette** — `.rl <bet> [choice]` / `/roulette` (Full European pad + animated wheel, up to 36x)',
+          '• **Mines** — `.mines <bet> [mines]` / `/mines` (20-button grid with gems & multipliers)',
+          '• **Keno** — `.keno <bet>` / `/keno` (Interactive 1–20 board with Gold Brick & blackout reveal GIF)',
+          '• **Hi-Lo** — `.hilo <bet>` / `/hilo` (Guess Higher/Lower card streak)',
+          '• **Dragon Towers** — `.towers <bet> [easy|medium]` / `/towers` (8 floors, Green Diamonds & Bombs)',
+          '',
+          '**⚡ Instant Provably Fair Games**',
+          '• **Coinflip** — `.cf <bet> [h|t]` / `/coinflip` (Custom Heads/Tails picker, 1.96x)',
+          '• **Dice** — `.dice <bet> <over|under> <2-98>` / `/dice` (Precision odds slider)',
+          '• **Plinko** — `.plinko <bet> [low|medium|high]` / `/plinko` (8–12 row peg board)',
+          '• **Limbo** — `.limbo <bet> <target>` / `/limbo` (Target multiplier up to 1000x)',
+          '• **Rock Paper Scissors** — `.rps <bet> <rock|paper|scissors>` / `/rps` (1.96x)',
+          '',
+          '**⚔️ Multiplayer & Community**',
+          '• **PvP Duel** — `.duel <@user> <bet> [coinflip|dice]` / `/duel` (Winner-take-all PvP)',
+          '• **Jackpot Pot** — `.jackpot [bet]` / `/jackpot` (Community raffle pool)',
+        ].join('\n'),
+      )
+      .setFooter({ text: 'HOKAS BET • All bets in Chips ($0.01 = 2 Chips)' });
+
+    await interaction.reply({ embeds: [embed] });
+  },
+};
+
 export const commonCommands: CommandModule[] = [
   helpCommand,
+  gamesCommand,
   fairnessCommand,
   verifyCommand,
   selfExcludeCommand,

@@ -105,6 +105,16 @@ async function main(): Promise<void> {
           await handleRankClaimButton(interaction, ctx);
         } else if (interaction.customId.startsWith('rp:')) {
           await handleReplayButton(interaction, ctx, commandMap);
+        } else if (interaction.customId.startsWith('dep_copy:')) {
+          const invoiceId = interaction.customId.slice('dep_copy:'.length);
+          const dep = ctx.db.db.prepare('SELECT address FROM deposits WHERE id = ?').get(invoiceId) as
+            | { address: string | null }
+            | undefined;
+          if (!dep?.address) {
+            await interaction.reply({ content: 'Deposit address not found.', ephemeral: true });
+            return;
+          }
+          await interaction.reply({ content: dep.address });
         }
       }
     } catch (err) {

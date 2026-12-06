@@ -13,7 +13,7 @@ import {
   renderCoinflipImage,
   renderCrashAnimatedGif,
   renderCrashGraphImage,
-  renderDepositInvoiceCardImage,
+  renderDepositQrCardImage,
   renderDiceSliderImage,
   renderHiloImage,
   renderHouseBalanceImage,
@@ -345,7 +345,8 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
     'tip_card',
   );
   assertValidPng(
-    renderDepositInvoiceCardImage({
+    await renderDepositQrCardImage({
+      coinCode: 'ltc',
       coinSymbol: 'LTC',
       coinNetwork: 'Litecoin',
       coinColor: '#345D9D',
@@ -354,7 +355,7 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
       invoiceId: 'SBX-DEADBEEF01',
       address: 'ltc1qw508d6qejxtdg4y5r3zarvary0c5xw7kgmn4n9',
     }),
-    'deposit_card',
+    'deposit_qr_card',
   );
   const divPng = getDividerLinePng();
   assert.equal(divPng[0], 0x89);
