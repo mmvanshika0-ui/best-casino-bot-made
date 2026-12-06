@@ -67,7 +67,7 @@ export const blackjackCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('blackjack')
     .setDescription('Play interactive Blackjack with live card table visuals')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1)),
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1)),
   async execute(interaction, ctx) {
     const disabled = checkGameAllowed(ctx, 'blackjack');
     if (disabled) {
@@ -264,7 +264,7 @@ export const minesCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('mines')
     .setDescription('Play 5×4 Mines with numbered tile buttons (1–20)')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addIntegerOption((o) => o.setName('mines').setDescription('Number of mines (1–16)').setRequired(true).setMinValue(1).setMaxValue(16)),
   async execute(interaction, ctx) {
     const disabled = checkGameAllowed(ctx, 'mines');
@@ -455,7 +455,7 @@ export const crashCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('crash')
     .setDescription('Ride the live Crash rocket multiplier and Cash Out before it explodes')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addNumberOption((o) => o.setName('auto_cashout').setDescription('Optional auto-cashout multiplier (e.g. 2.0)').setMinValue(1.05).setMaxValue(100)),
   async execute(interaction, ctx) {
     const disabled = checkGameAllowed(ctx, 'crash');
@@ -591,7 +591,7 @@ export const hiloCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('hilo')
     .setDescription('Guess if the next card is Higher or Lower to build a multiplier streak')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1)),
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1)),
   async execute(interaction, ctx) {
     const disabled = checkGameAllowed(ctx, 'hilo');
     if (disabled) {
@@ -735,7 +735,7 @@ export const towersCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('towers')
     .setDescription('Climb 8 floors avoiding the hidden bomb')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addStringOption((o) =>
       o
         .setName('difficulty')
@@ -886,7 +886,7 @@ export const rpsCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('rps')
     .setDescription('Play Rock-Paper-Scissors vs the House (1.96x)')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addStringOption((o) =>
       o
         .setName('move')
@@ -966,7 +966,7 @@ export const duelCommand: CommandModule = {
     .setName('duel')
     .setDescription('Challenge another player to an escrowed PvP Coinflip or Dice duel (2% house rake)')
     .addUserOption((o) => o.setName('opponent').setDescription('Player to challenge').setRequired(true))
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet per player (USD)').setRequired(true).setMinValue(0.5))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet per player (Chips)').setRequired(true).setMinValue(1))
     .addStringOption((o) =>
       o
         .setName('game')
@@ -1091,7 +1091,7 @@ export const jackpotCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('jackpot')
     .setDescription('Join or view the live community Jackpot pot')
-    .addNumberOption((o) => o.setName('bet').setDescription('Amount in USD to enter pot').setMinValue(0.5)),
+    .addNumberOption((o) => o.setName('bet').setDescription('Amount in Chips to enter pot').setMinValue(1)),
   async execute(interaction, ctx) {
     const disabled = checkGameAllowed(ctx, 'jackpot');
     if (disabled) {

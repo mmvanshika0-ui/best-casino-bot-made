@@ -1,5 +1,27 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
 import GIFEncoder from 'gif-encoder-2';
+
+const cardUriCache = new Map<string, string>();
+
+function getCardImageUri(code: string): string | null {
+  const cached = cardUriCache.get(code);
+  if (cached) return cached;
+
+  const candidates = [
+    path.resolve(process.cwd(), 'assets', 'cards', `${code}.png`),
+    path.resolve(import.meta.dirname, '..', '..', 'assets', 'cards', `${code}.png`),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const uri = `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
+      cardUriCache.set(code, uri);
+      return uri;
+    }
+  }
+  return null;
+}
 
 export function escapeXml(input: string): string {
   return String(input)
@@ -114,6 +136,26 @@ export function footerBar(width: number, height: number, leftText: string, right
 }
 
 export function drawPlayingCard(x: number, y: number, w: number, h: number, rank: string, suit: 'S' | 'H' | 'D' | 'C', hidden = false): string {
+  const normRank = rank === '10' ? '0' : rank.toUpperCase();
+  const code = hidden ? 'back' : `${normRank}${suit}`;
+  const cardUri = getCardImageUri(code);
+
+  if (cardUri) {
+    const clipId = `cardClip_${Math.round(x)}_${Math.round(y)}_${code}`;
+    return `
+      <g>
+        <defs>
+          <clipPath id="${clipId}">
+            <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8"/>
+          </clipPath>
+        </defs>
+        <rect x="${x + 4}" y="${y + 6}" width="${w}" height="${h}" rx="8" fill="#000000" fill-opacity="0.5"/>
+        <image href="${cardUri}" x="${x}" y="${y}" width="${w}" height="${h}" clip-path="url(#${clipId})" preserveAspectRatio="xMidYMid meet"/>
+        <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="none" stroke="${hidden ? '#A855F7' : '#E2E8F0'}" stroke-opacity="0.4" stroke-width="1.2"/>
+      </g>
+    `;
+  }
+
   const cx = x + w / 2;
   const cy = y + h / 2;
 

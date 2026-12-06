@@ -12,9 +12,23 @@ import {
   TextInputStyle,
   type User,
 } from 'discord.js';
-import { COIN_CATALOG, config, formatMoney, parseAmountCents } from '../config.js';
+import {
+  chipsToUsd,
+  COIN_CATALOG,
+  config,
+  formatMoney,
+  formatUsd,
+  formatUsdCents,
+  parseAmountCents,
+  parseUsdToChips,
+  usdToChips,
+} from '../config.js';
 import type { DepositRecord, WithdrawalRecord } from '../db/database.js';
-import { renderBalanceCardImage, renderHouseBalanceImage, renderProfileCardImage } from '../graphics/casinoCards.js';
+import {
+  renderBalanceCardAnimatedGif,
+  renderHouseBalanceImage,
+  renderProfileCardImage,
+} from '../graphics/casinoCards.js';
 import type { BotContext, CommandModule } from '../types.js';
 import { ONE_HOUR_MS, scheduleAutoDelete } from '../utils/autoDelete.js';
 
@@ -44,20 +58,21 @@ export const balanceCommand: CommandModule = {
     .setDescription('View your (or another user\'s) chip balance')
     .addUserOption((opt) => opt.setName('user').setDescription('Player to inspect')),
   async execute(interaction, ctx) {
+    await interaction.deferReply();
     const target = interaction.options.getUser('user') ?? interaction.user;
     const user = ctx.db.getOrCreateUser(target.id, target.username);
     const avatarDataUri = await fetchAvatarDataUri(target);
 
-    const png = renderBalanceCardImage({
+    const gif = renderBalanceCardAnimatedGif({
       username: target.username,
       balanceCents: user.balance_cents,
       avatarDataUri,
     });
 
-    const attachment = new AttachmentBuilder(png, { name: 'balance.png' });
-    const embed = new EmbedBuilder().setColor(0xa855f7).setImage('attachment://balance.png');
+    const attachment = new AttachmentBuilder(gif, { name: 'balance.gif' });
+    const embed = new EmbedBuilder().setColor(0xa855f7).setImage('attachment://balance.gif');
 
-    await interaction.reply({ embeds: [embed], files: [attachment] });
+    await interaction.editReply({ embeds: [embed], files: [attachment] });
   },
 };
 
@@ -123,7 +138,7 @@ export const housebalCommand: CommandModule = {
       .setColor(sandbox ? 0xf59e0b : 0x22c55e)
       .setTitle('House Liquidity • Available Withdrawal Funds')
       .setDescription(
-        `Total Withdrawable Liquidity: **${formatMoney(totalUsdCents)}** (${sandbox ? 'Sandbox Mode' : 'Live Apirone Wallet'})`,
+        `Total Withdrawable Liquidity: **${formatUsdCents(totalUsdCents)}** (${sandbox ? 'Sandbox Mode' : 'Live Apirone Wallet'})`,
       )
       .setImage('attachment://housebal.png')
       .setTimestamp();
@@ -178,15 +193,17 @@ async function executeDepositToDm(
 ): Promise<{ serverEmbed: EmbedBuilder; components: ActionRowBuilder<ButtonBuilder>[] }> {
   const invoice = await ctx.apirone.createDepositInvoice(ctx.db, user.id, coin, amountCents);
   const meta = COIN_CATALOG[coin];
+  const usdText = formatUsd(chipsToUsd(invoice.amountCents));
 
   const dmEmbed = new EmbedBuilder()
     .setColor(0x38bdf8)
     .setTitle(`HOKAS BET • Deposit ${meta.symbol} (${meta.network})`)
     .setDescription(
       [
-        `Send **${invoice.cryptoAmount} ${meta.symbol}** (${formatMoney(invoice.amountCents)}) to the address below.`,
+        `Send **${invoice.cryptoAmount} ${meta.symbol}** (${usdText} → **${formatMoney(invoice.amountCents)}**) to the address below.`,
         'Your balance credits **automatically** once Apirone confirms the transaction.',
         '',
+        `**Exchange Rate:** \`$0.01 = 2 Chips\` (\`$1.00 = 200 Chips\`)`,
         `**Invoice ID:** \`${invoice.invoiceId}\``,
         `**Address:** \`${invoice.address}\``,
         `**Payment Link:** [Open Apirone Checkout](${invoice.invoiceUrl})`,
@@ -203,7 +220,7 @@ async function executeDepositToDm(
     .setColor(0x22c55e)
     .setTitle(`Deposit Invoice Sent to DMs • ${meta.symbol}`)
     .setDescription(
-      `<@${user.id}>, your **${formatMoney(invoice.amountCents)} ${meta.symbol} (${meta.network})** deposit instructions were sent to your DMs.\nClick the button below to jump straight to your DM message!`,
+      `<@${user.id}>, your **${usdText} → ${formatMoney(invoice.amountCents)}** (**${meta.symbol} / ${meta.network}**) deposit instructions were sent to your DMs.\nClick the button below to jump straight to your DM message!`,
     );
 
   return { serverEmbed, components: [dmRow] };
@@ -244,12 +261,14 @@ async function executeWithdrawToDm(
 
     const house = await ctx.apirone.getHouseBalances(ctx.db);
     const coinLiquidity = house.coins.find((c) => c.coin === coin);
-    if (!coinLiquidity || coinLiquidity.usdValueCents < amountCents) {
+    const neededUsdCents = Math.round(chipsToUsd(amountCents) * 100);
+    if (!coinLiquidity || coinLiquidity.usdValueCents < neededUsdCents) {
       throw new Error(`Insufficient house liquidity in **${coin.toUpperCase()}**. Run \`.hb\` / \`/housebal\` to see available coins.`);
     }
 
     const prices = await ctx.apirone.getPricesUsd();
-    const cryptoAmount = (amountCents / 100 / (prices[coin] ?? 1)).toFixed(Math.min(COIN_CATALOG[coin].decimals, 6));
+    const usdAmount = chipsToUsd(amountCents);
+    const cryptoAmount = (usdAmount / (prices[coin] ?? 1)).toFixed(Math.min(COIN_CATALOG[coin].decimals, 6));
     const withdrawId = `WD-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     const isAuto = amountCents <= config.autoWithdrawMaxCents;
     const now = Date.now();
@@ -270,7 +289,7 @@ async function executeWithdrawToDm(
         .setTitle(`HOKAS BET • Withdrawal Queued (${withdrawId})`)
         .setDescription(
           [
-            `**Amount:** ${formatMoney(amountCents)} (${cryptoAmount} ${COIN_CATALOG[coin].symbol})`,
+            `**Amount:** ${formatMoney(amountCents)} (${formatUsd(chipsToUsd(amountCents))} • ${cryptoAmount} ${COIN_CATALOG[coin].symbol})`,
             `**Address:** \`${address}\``,
             `**Status:** Pending Admin Approval (over auto-payout limit of ${formatMoney(config.autoWithdrawMaxCents)})`,
           ].join('\n'),
@@ -309,7 +328,7 @@ async function executeWithdrawToDm(
       .setDescription(
         [
           `**ID:** \`${withdrawId}\``,
-          `**Amount:** ${formatMoney(amountCents)} (${cryptoAmount} ${COIN_CATALOG[coin].symbol})`,
+          `**Amount:** ${formatMoney(amountCents)} (${formatUsd(chipsToUsd(amountCents))} • ${cryptoAmount} ${COIN_CATALOG[coin].symbol})`,
           `**Address:** \`${address}\``,
           `**TX Hash:** \`${transfer.txHash ?? 'Pending'}\``,
         ].join('\n'),
@@ -319,7 +338,7 @@ async function executeWithdrawToDm(
       .setColor(0x22c55e)
       .setTitle(`Withdrawal Sent to DMs • ${COIN_CATALOG[coin].symbol}`)
       .setDescription(
-        `<@${user.id}>, your **${formatMoney(amountCents)}** payout confirmation was sent to your DMs.\nClick the button below to jump directly to your DM receipt!`,
+        `<@${user.id}>, your **${formatMoney(amountCents)}** (${formatUsd(chipsToUsd(amountCents))}) payout confirmation was sent to your DMs.\nClick the button below to jump directly to your DM receipt!`,
       );
     return { serverEmbed, components: [dmRow] };
   });
@@ -328,14 +347,14 @@ async function executeWithdrawToDm(
 export const depositCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('deposit')
-    .setDescription('Create an instant Apirone crypto deposit invoice (interactive or direct)')
+    .setDescription('Create an instant Apirone crypto deposit invoice ($0.01 = 2 Chips)')
     .addStringOption((opt) =>
       opt
         .setName('coin')
         .setDescription('Cryptocurrency / network')
         .addChoices(...coinChoices),
     )
-    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in USD to deposit').setMinValue(0.5)),
+    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in USD to deposit (Min $1.00 = 200 Chips)').setMinValue(1)),
   async execute(interaction, ctx) {
     if (!ctx.db.areDepositsEnabled()) {
       await interaction.reply({ content: 'Crypto deposits are temporarily paused by admins.', ephemeral: true });
@@ -359,15 +378,18 @@ export const depositCommand: CommandModule = {
       return;
     }
 
-    // Direct mode if both coin and amount were provided
+    // Direct mode if both coin and amount were provided (amountRaw is USD)
     if (coinArg && amountRaw !== null) {
-      const amountCents = parseAmountCents(amountRaw);
-      if (!amountCents || amountCents < config.minDepositCents) {
-        await interaction.reply({ content: `Minimum deposit is **${formatMoney(config.minDepositCents)}**.`, ephemeral: true });
+      const amountChips = parseUsdToChips(amountRaw);
+      if (!amountChips || amountChips < config.minDepositCents) {
+        await interaction.reply({
+          content: `Minimum deposit is **${formatUsd(chipsToUsd(config.minDepositCents))}** (**${formatMoney(config.minDepositCents)}**).`,
+          ephemeral: true,
+        });
         return;
       }
       await interaction.deferReply();
-      const { serverEmbed, components } = await executeDepositToDm(interaction.user, coinArg, amountCents, ctx);
+      const { serverEmbed, components } = await executeDepositToDm(interaction.user, coinArg, amountChips, ctx);
       const sent = await interaction.editReply({ embeds: [serverEmbed], components });
       scheduleAutoDelete(sent, ONE_HOUR_MS);
       return;
@@ -379,13 +401,16 @@ export const depositCommand: CommandModule = {
       .map((c) => `• **${COIN_CATALOG[c].symbol} (${COIN_CATALOG[c].network})** — \`$${(prices[c] ?? 1).toLocaleString('en-US', { maximumFractionDigits: 4 })}\``)
       .join('\n');
 
+    const minUsdStr = formatUsd(chipsToUsd(config.minDepositCents));
     const pickerEmbed = new EmbedBuilder()
       .setColor(0x38bdf8)
       .setTitle('HOKAS BET • Select Deposit Cryptocurrency')
       .setDescription(
         [
           `Choose a coin below to receive your instant Apirone deposit address in **DMs**.`,
-          `Minimum Deposit: **${formatMoney(config.minDepositCents)}**`,
+          `**Exchange Rate:** \`$0.01 = 2 Chips\` (\`$1.00 = 200 Chips\`)`,
+          `**Minimum Deposit:** ${minUsdStr} (**${formatMoney(config.minDepositCents)}**)`,
+          `**Playthrough Requirement:** ${config.playthroughMultiplier}x deposit`,
           '',
           rateLines,
         ].join('\n'),
@@ -408,15 +433,18 @@ export const depositCommand: CommandModule = {
 
       const selectedCoin = btn.customId.split(':').pop()!;
       if (amountRaw !== null) {
-        const amountCents = parseAmountCents(amountRaw);
-        if (!amountCents || amountCents < config.minDepositCents) {
-          await btn.reply({ content: `Minimum deposit is **${formatMoney(config.minDepositCents)}**.`, ephemeral: true });
+        const amountChips = parseUsdToChips(amountRaw);
+        if (!amountChips || amountChips < config.minDepositCents) {
+          await btn.reply({
+            content: `Minimum deposit is **${minUsdStr}** (**${formatMoney(config.minDepositCents)}**).`,
+            ephemeral: true,
+          });
           return;
         }
         collector.stop('done');
         await btn.deferUpdate();
         try {
-          const { serverEmbed, components } = await executeDepositToDm(interaction.user, selectedCoin, amountCents, ctx);
+          const { serverEmbed, components } = await executeDepositToDm(interaction.user, selectedCoin, amountChips, ctx);
           await msg.edit({ embeds: [serverEmbed], components });
         } catch (err) {
           await msg.edit({ content: err instanceof Error ? err.message : 'Deposit failed.', embeds: [], components: [] });
@@ -428,8 +456,8 @@ export const depositCommand: CommandModule = {
       const modal = new ModalBuilder().setCustomId(modalId).setTitle(`Deposit ${COIN_CATALOG[selectedCoin].symbol}`);
       const amtInput = new TextInputBuilder()
         .setCustomId('usd_amount')
-        .setLabel(`Amount in USD (Min ${formatMoney(config.minDepositCents)})`)
-        .setPlaceholder('10')
+        .setLabel(`Amount in USD (Min ${minUsdStr} = ${config.minDepositCents} Chips)`)
+        .setPlaceholder('1')
         .setStyle(TextInputStyle.Short)
         .setRequired(true);
       modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(amtInput));
@@ -441,14 +469,17 @@ export const depositCommand: CommandModule = {
           filter: (m) => m.customId === modalId && m.user.id === interaction.user.id,
         });
         const amtNum = Number(submit.fields.getTextInputValue('usd_amount').replace(/^\$/, '').trim());
-        const amountCents = parseAmountCents(amtNum);
-        if (!amountCents || amountCents < config.minDepositCents) {
-          await submit.reply({ content: `Minimum deposit is **${formatMoney(config.minDepositCents)}**.`, ephemeral: true });
+        const amountChips = parseUsdToChips(amtNum);
+        if (!amountChips || amountChips < config.minDepositCents) {
+          await submit.reply({
+            content: `Minimum deposit is **${minUsdStr}** (**${formatMoney(config.minDepositCents)}**).`,
+            ephemeral: true,
+          });
           return;
         }
         collector.stop('done');
         await submit.deferReply({ ephemeral: true });
-        const { serverEmbed, components } = await executeDepositToDm(interaction.user, selectedCoin, amountCents, ctx);
+        const { serverEmbed, components } = await executeDepositToDm(interaction.user, selectedCoin, amountChips, ctx);
         await msg.edit({ embeds: [serverEmbed], components });
         await submit.editReply({ content: 'Deposit details sent to your DMs!', components });
       } catch {
@@ -486,19 +517,20 @@ export const depositStatusCommand: CommandModule = {
 export const withdrawCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('withdraw')
-    .setDescription('Withdraw chips to cryptocurrency via Apirone (interactive or direct)')
+    .setDescription('Withdraw chips to cryptocurrency via Apirone ($0.01 = 2 Chips)')
     .addStringOption((opt) =>
       opt
         .setName('coin')
         .setDescription('Cryptocurrency / network')
         .addChoices(...coinChoices),
     )
-    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in USD to withdraw').setMinValue(1))
+    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in Chips (Min 400 Chips = $2.00)').setMinValue(1))
     .addStringOption((opt) => opt.setName('address').setDescription('Destination wallet address')),
   async execute(interaction, ctx) {
     const coinArg = interaction.options.getString('coin')?.toLowerCase() ?? null;
     const amountRaw = interaction.options.getNumber('amount');
     const addressArg = interaction.options.getString('address')?.trim() ?? null;
+    const minWdUsd = formatUsd(chipsToUsd(config.minWithdrawCents));
 
     if (coinArg && !COIN_CATALOG[coinArg]) {
       await interaction.reply({
@@ -511,7 +543,10 @@ export const withdrawCommand: CommandModule = {
     if (coinArg && amountRaw !== null && addressArg) {
       const amountCents = parseAmountCents(amountRaw);
       if (!amountCents || amountCents < config.minWithdrawCents) {
-        await interaction.reply({ content: `Minimum withdrawal is **${formatMoney(config.minWithdrawCents)}**.`, ephemeral: true });
+        await interaction.reply({
+          content: `Minimum withdrawal is **${formatMoney(config.minWithdrawCents)}** (**${minWdUsd}**).`,
+          ephemeral: true,
+        });
         return;
       }
       await interaction.deferReply();
@@ -527,10 +562,11 @@ export const withdrawCommand: CommandModule = {
       .setTitle('HOKAS BET • Select Withdrawal Cryptocurrency')
       .setDescription(
         [
-          `Choose a cryptocurrency below to enter your amount and wallet address. Your receipt will be sent to **DMs**.`,
-          `**Available Balance:** ${formatMoney(user.balance_cents)}`,
-          `**Playthrough Remaining:** ${formatMoney(user.wager_req_cents)}`,
-          `**Minimum Withdraw:** ${formatMoney(config.minWithdrawCents)}`,
+          `Choose a cryptocurrency below to enter your Chips amount and wallet address. Your receipt will be sent to **DMs**.`,
+          `**Exchange Rate:** \`2 Chips = $0.01\` (\`400 Chips = $2.00\`)`,
+          `**Available Balance:** ${formatMoney(user.balance_cents)} (${formatUsd(chipsToUsd(user.balance_cents))})`,
+          `**Playthrough Remaining:** ${formatMoney(user.wager_req_cents)} (${formatUsd(chipsToUsd(user.wager_req_cents))})`,
+          `**Minimum Withdraw:** ${formatMoney(config.minWithdrawCents)} (${minWdUsd})`,
         ].join('\n'),
       )
       .setFooter({ text: 'HOKAS BET • Run .hb to check live house liquidity' });
@@ -553,8 +589,8 @@ export const withdrawCommand: CommandModule = {
       const modal = new ModalBuilder().setCustomId(modalId).setTitle(`Withdraw ${COIN_CATALOG[selectedCoin].symbol}`);
       const amtInput = new TextInputBuilder()
         .setCustomId('usd_amount')
-        .setLabel(`Amount in USD (Min ${formatMoney(config.minWithdrawCents)})`)
-        .setPlaceholder(amountRaw ? String(amountRaw) : '10')
+        .setLabel(`Amount in Chips (Min ${config.minWithdrawCents} Chips = ${minWdUsd})`)
+        .setPlaceholder(amountRaw ? String(amountRaw) : String(config.minWithdrawCents))
         .setStyle(TextInputStyle.Short)
         .setRequired(true);
       const addrInput = new TextInputBuilder()
@@ -574,11 +610,14 @@ export const withdrawCommand: CommandModule = {
           time: 90_000,
           filter: (m) => m.customId === modalId && m.user.id === interaction.user.id,
         });
-        const amtNum = Number(submit.fields.getTextInputValue('usd_amount').replace(/^\$/, '').trim());
+        const amtNum = Number(submit.fields.getTextInputValue('usd_amount').replace(/chips?/gi, '').trim());
         const addr = submit.fields.getTextInputValue('wallet_address').trim();
         const amountCents = parseAmountCents(amtNum);
         if (!amountCents || amountCents < config.minWithdrawCents) {
-          await submit.reply({ content: `Minimum withdrawal is **${formatMoney(config.minWithdrawCents)}**.`, ephemeral: true });
+          await submit.reply({
+            content: `Minimum withdrawal is **${formatMoney(config.minWithdrawCents)}** (**${minWdUsd}**).`,
+            ephemeral: true,
+          });
           return;
         }
         await submit.deferReply({ ephemeral: true });
@@ -614,7 +653,7 @@ export const vaultCommand: CommandModule = {
         .setRequired(true)
         .addChoices({ name: 'Deposit to Vault', value: 'deposit' }, { name: 'Withdraw from Vault', value: 'withdraw' }),
     )
-    .addNumberOption((opt) => opt.setName('amount').setDescription('USD amount').setRequired(true).setMinValue(0.1)),
+    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in Chips').setRequired(true).setMinValue(1)),
   async execute(interaction, ctx) {
     const action = interaction.options.getString('action', true);
     const amountCents = parseAmountCents(interaction.options.getNumber('amount', true));
@@ -658,7 +697,7 @@ export const tipCommand: CommandModule = {
     .setName('tip')
     .setDescription('Send chips to another player')
     .addUserOption((opt) => opt.setName('user').setDescription('Recipient').setRequired(true))
-    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in USD').setRequired(true).setMinValue(0.1)),
+    .addNumberOption((opt) => opt.setName('amount').setDescription('Amount in Chips').setRequired(true).setMinValue(1)),
   async execute(interaction, ctx) {
     const target = interaction.options.getUser('user', true);
     const amountCents = parseAmountCents(interaction.options.getNumber('amount', true));
@@ -695,11 +734,11 @@ export const tipCommand: CommandModule = {
 export const convertCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('convert')
-    .setDescription('Preview live crypto conversion rates for a USD amount')
+    .setDescription('Preview live crypto & Chip conversion rates ($0.01 = 2 Chips)')
     .addStringOption((opt) =>
       opt.setName('coin').setDescription('Coin').setRequired(true).addChoices(...coinChoices),
     )
-    .addNumberOption((opt) => opt.setName('amount').setDescription('USD amount').setRequired(true).setMinValue(0.1)),
+    .addNumberOption((opt) => opt.setName('amount').setDescription('USD amount').setRequired(true).setMinValue(0.01)),
   async execute(interaction, ctx) {
     const coin = interaction.options.getString('coin', true).toLowerCase();
     if (!COIN_CATALOG[coin]) {
@@ -710,12 +749,13 @@ export const convertCommand: CommandModule = {
       return;
     }
     const usd = interaction.options.getNumber('amount', true);
+    const chips = usdToChips(usd);
     const prices = await ctx.apirone.getPricesUsd();
     const price = prices[coin] ?? 1;
     const cryptoAmt = (usd / price).toFixed(Math.min(COIN_CATALOG[coin].decimals, 6));
     await interaction.reply({
       ephemeral: true,
-      content: `**$${usd.toFixed(2)} USD** ≈ **${cryptoAmt} ${COIN_CATALOG[coin].symbol}** (${COIN_CATALOG[coin].network}) at **$${price.toLocaleString('en-US', { maximumFractionDigits: 4 })}**`,
+      content: `**${formatUsd(usd)} USD** = **${formatMoney(chips)}** ≈ **${cryptoAmt} ${COIN_CATALOG[coin].symbol}** (${COIN_CATALOG[coin].network}) at **$${price.toLocaleString('en-US', { maximumFractionDigits: 4 })}**`,
     });
   },
 };

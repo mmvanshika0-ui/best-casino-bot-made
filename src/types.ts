@@ -8,7 +8,7 @@ import type {
   SlashCommandSubcommandsOnlyBuilder,
 } from 'discord.js';
 import { PermissionFlagsBits } from 'discord.js';
-import { config } from './config.js';
+import { config, formatChips } from './config.js';
 import type { CasinoDatabase } from './db/database.js';
 import type { ApironeService } from './services/apirone.js';
 
@@ -34,8 +34,8 @@ export function isBotAdmin(interaction: ChatInputCommandInteraction): boolean {
 }
 
 export function validateBetInput(betCents: number | null): string | null {
-  if (betCents === null) return 'Please enter a valid positive bet amount.';
-  if (betCents < config.minBetCents) return `Minimum bet is $${(config.minBetCents / 100).toFixed(2)}.`;
-  if (betCents > config.maxBetCents) return `Maximum bet is $${(config.maxBetCents / 100).toFixed(2)}.`;
+  if (betCents === null) return 'Please enter a valid positive bet amount in Chips.';
+  if (betCents < config.minBetCents) return `Minimum bet is ${formatChips(config.minBetCents)}.`;
+  if (betCents > config.maxBetCents) return `Maximum bet is ${formatChips(config.maxBetCents)}.`;
   return null;
 }

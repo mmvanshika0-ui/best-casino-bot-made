@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { formatMoney, RANK_TIERS, type RankTier } from '../config.js';
+import { chipsToUsd, formatChips, formatMoney, formatUsd, formatUsdCents, RANK_TIERS, type RankTier } from '../config.js';
 import type { HouseCoinBalance } from '../services/apirone.js';
 import {
   drawPlayingCard,
@@ -71,7 +71,7 @@ export function renderHouseBalanceImage(coins: HouseCoinBalance[], totalUsdCents
           <text x="${x + 38}" y="${y + 52}" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(c.symbol)}</text>
           <text x="${x + 74}" y="${y + 38}" fill="#F8FAFC" font-size="17" font-weight="700" font-family="Segoe UI, Arial, sans-serif">${escapeXml(c.symbol)} <tspan fill="#64748B" font-size="13" font-weight="600">• ${escapeXml(c.network)}</tspan></text>
           <text x="${x + 74}" y="${y + 64}" fill="#94A3B8" font-size="15" font-weight="600" font-family="Consolas, monospace">${escapeXml(amtStr)} ${escapeXml(c.symbol)}</text>
-          <text x="${x + 408}" y="${y + 39}" text-anchor="end" fill="#F8FAFC" font-size="18" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(c.usdValueCents))}</text>
+          <text x="${x + 408}" y="${y + 39}" text-anchor="end" fill="#F8FAFC" font-size="18" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatUsdCents(c.usdValueCents))}</text>
           <rect x="${x + 318}" y="${y + 52}" width="90" height="22" rx="11" fill="${statusColor}" fill-opacity="0.16" stroke="${statusColor}" stroke-opacity="0.5"/>
           <text x="${x + 363}" y="${y + 67}" text-anchor="middle" fill="${statusColor}" font-size="11" font-weight="700" font-family="Segoe UI, Arial, sans-serif">${statusLabel}</text>
         </g>
@@ -83,7 +83,7 @@ export function renderHouseBalanceImage(coins: HouseCoinBalance[], totalUsdCents
     ${headerBar(width, 'HOUSE LIQUIDITY VAULT', 'Live Apirone balances available for /withdraw', sandbox ? 'SANDBOX MODE' : 'APIRONE LIVE', sandbox ? '#F59E0B' : '#22C55E')}
     <rect x="36" y="106" width="${width - 72}" height="56" rx="14" fill="#0D1526" stroke="#1E293B" stroke-width="1.5"/>
     <text x="58" y="140" fill="#94A3B8" font-size="15" font-weight="600" font-family="Segoe UI, Arial, sans-serif">TOTAL WITHDRAWABLE HOUSE FUNDS</text>
-    <text x="${width - 58}" y="142" text-anchor="end" fill="#38BDF8" font-size="26" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(totalUsdCents))}</text>
+    <text x="${width - 58}" y="142" text-anchor="end" fill="#38BDF8" font-size="26" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatUsdCents(totalUsdCents))}</text>
     ${cards}
     ${footerBar(width, height, 'Powered by Apirone API v2 • Instant Crypto Liquidity', new Date().toUTCString().slice(0, 25))}
   `;
@@ -166,40 +166,195 @@ export function renderRankProgressImage(params: {
   return renderSvgToPng(svgShell(width, height, badgeColor, body));
 }
 
+function buildBalanceCardSvg(
+  params: {
+    username: string;
+    balanceCents: number;
+    avatarDataUri?: string | null;
+  },
+  frame: number,
+  totalFrames: number,
+): string {
+  const width = 720;
+  const height = 286;
+  const initial = (params.username.trim()[0] ?? 'H').toUpperCase();
+  const chipsLabel = formatChips(params.balanceCents);
+  const usdLabel = `≈ ${formatUsd(chipsToUsd(params.balanceCents))} USD`;
+  const chipFontSize = chipsLabel.length > 16 ? 28 : chipsLabel.length > 12 ? 32 : 38;
+
+  const phase = (frame / Math.max(1, totalFrames)) * Math.PI * 2;
+  const cos = Math.cos(phase);
+  const sin = Math.sin(phase);
+  const scaleX = Math.max(0.18, Math.abs(cos));
+  const rxOuter = Number((40 * scaleX).toFixed(2));
+  const rxInner = Number((30 * scaleX).toFixed(2));
+  const rxCore = Number((17 * scaleX).toFixed(2));
+  const depthDx = Number((sin * 6).toFixed(2));
+  const shimmerX = Math.round(-120 + (frame / Math.max(1, totalFrames)) * 840);
+  const sparkleAlpha = (0.35 + 0.65 * Math.abs(Math.sin(phase * 2))).toFixed(2);
+  const sparkle2Alpha = (0.35 + 0.65 * Math.abs(Math.cos(phase * 2))).toFixed(2);
+
+  const avatarSvg = params.avatarDataUri
+    ? `
+      <defs>
+        <clipPath id="balPfpClip">
+          <circle cx="80" cy="70" r="38"/>
+        </clipPath>
+        <clipPath id="balBoxClip">
+          <rect x="34" y="132" width="652" height="122" rx="20"/>
+        </clipPath>
+      </defs>
+      <circle cx="80" cy="70" r="42" fill="#A855F7" fill-opacity="0.25" stroke="#C084FC" stroke-width="2.6"/>
+      <image href="${params.avatarDataUri}" x="42" y="32" width="76" height="76" clip-path="url(#balPfpClip)" preserveAspectRatio="xMidYMid slice"/>
+    `
+    : `
+      <defs>
+        <clipPath id="balBoxClip">
+          <rect x="34" y="132" width="652" height="122" rx="20"/>
+        </clipPath>
+      </defs>
+      <circle cx="80" cy="70" r="40" fill="#2E1065" stroke="#C084FC" stroke-width="2.6"/>
+      <text x="80" y="83" text-anchor="middle" fill="#FAF5FF" font-size="34" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(initial)}</text>
+    `;
+
+  const chipX = 606;
+  const chipY = 193;
+
+  const body = `
+    ${avatarSvg}
+    <!-- Upper section: PFP + Username + Rate badge -->
+    <text x="136" y="56" fill="#C4B5FD" font-size="13" font-weight="800" letter-spacing="1.4" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HOKAS BET • CHIP WALLET</text>
+    <text x="136" y="92" fill="#FAF5FF" font-size="30" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.username)}</text>
+    <rect x="498" y="42" width="188" height="34" rx="17" fill="#A855F7" fill-opacity="0.18" stroke="#A855F7" stroke-opacity="0.75" stroke-width="1.5"/>
+    <text x="592" y="64" text-anchor="middle" fill="#E9D5FF" font-size="13" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">$0.01 = 2 Chips</text>
+
+    <!-- Downside Balance Box -->
+    <rect x="34" y="132" width="652" height="122" rx="20" fill="#120724" fill-opacity="0.94" stroke="#A855F7" stroke-opacity="0.68" stroke-width="2"/>
+    <g clip-path="url(#balBoxClip)">
+      <polygon points="${shimmerX},132 ${shimmerX + 70},132 ${shimmerX + 10},254 ${shimmerX - 60},254" fill="#FFFFFF" fill-opacity="0.045"/>
+    </g>
+    <text x="64" y="166" fill="#C4B5FD" font-size="13" font-weight="800" letter-spacing="1.2" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">AVAILABLE BALANCE</text>
+    <text x="64" y="212" fill="#22C55E" font-size="${chipFontSize}" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(chipsLabel)}</text>
+    <text x="64" y="238" fill="#94A3B8" font-size="14" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(usdLabel)}</text>
+
+    <!-- Spinning 3D Casino Chip -->
+    <ellipse cx="${chipX}" cy="${chipY + 42}" rx="${Math.max(12, Math.round(34 * scaleX))}" ry="7" fill="#000000" fill-opacity="0.45"/>
+    <ellipse cx="${chipX + depthDx}" cy="${chipY}" rx="${rxOuter}" ry="40" fill="#92400E" stroke="#78350F" stroke-width="1.5"/>
+    <ellipse cx="${chipX}" cy="${chipY}" rx="${rxOuter}" ry="40" fill="#F59E0B" stroke="#FDE047" stroke-width="2.4"/>
+    <ellipse cx="${chipX}" cy="${chipY}" rx="${rxInner}" ry="30" fill="#4C1D95" stroke="#FEF08A" stroke-dasharray="9 6" stroke-width="2.4"/>
+    <ellipse cx="${chipX}" cy="${chipY}" rx="${rxCore}" ry="17" fill="#2E1065" stroke="#FBBF24" stroke-width="1.6"/>
+    ${scaleX > 0.35 ? `<text x="${chipX}" y="${chipY + 5}" text-anchor="middle" fill="#FEF08A" font-size="13" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HB</text>` : ''}
+    <circle cx="${chipX - 38}" cy="${chipY - 30}" r="3.2" fill="#FEF08A" fill-opacity="${sparkleAlpha}"/>
+    <circle cx="${chipX + 40}" cy="${chipY + 26}" r="2.8" fill="#C084FC" fill-opacity="${sparkle2Alpha}"/>
+  `;
+
+  return svgShell(width, height, '#A855F7', body);
+}
+
 export function renderBalanceCardImage(params: {
   username: string;
   balanceCents: number;
   avatarDataUri?: string | null;
 }): Buffer {
-  const width = 820;
-  const height = 230;
-  const initial = (params.username.trim()[0] ?? 'H').toUpperCase();
+  return renderSvgToPng(buildBalanceCardSvg(params, 0, 12), 1000);
+}
 
-  const avatarSvg = params.avatarDataUri
-    ? `
-      <defs>
-        <clipPath id="pfpClip">
-          <circle cx="110" cy="115" r="56"/>
-        </clipPath>
-      </defs>
-      <circle cx="110" cy="115" r="62" fill="#A855F7" fill-opacity="0.25" stroke="#C084FC" stroke-width="3"/>
-      <image href="${params.avatarDataUri}" x="54" y="59" width="112" height="112" clip-path="url(#pfpClip)" preserveAspectRatio="xMidYMid slice"/>
-    `
-    : `
-      <circle cx="110" cy="115" r="60" fill="#2E1065" stroke="#A855F7" stroke-width="3"/>
-      <text x="110" y="132" text-anchor="middle" fill="#FAF5FF" font-size="48" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(initial)}</text>
-    `;
+export function renderBalanceCardAnimatedGif(params: {
+  username: string;
+  balanceCents: number;
+  avatarDataUri?: string | null;
+}): Buffer {
+  const frames: string[] = [];
+  const totalFrames = 12;
+  for (let i = 0; i < totalFrames; i++) {
+    frames.push(buildBalanceCardSvg(params, i, totalFrames));
+  }
+  return renderSvgFramesToGif(frames, 720, 286, 85, 0);
+}
+
+export interface LeaderboardRowInput {
+  userId: string;
+  username: string;
+  wageredCents: number;
+  avatarDataUri?: string | null;
+}
+
+export function renderLeaderboardImage(params: {
+  period: 'daily' | 'weekly' | 'monthly';
+  rows: LeaderboardRowInput[];
+  dateLabel: string;
+}): Buffer {
+  const width = 820;
+  const rowsCount = Math.max(1, params.rows.length);
+  const rowH = 56;
+  const gap = 8;
+  const startY = 82;
+  const height = startY + rowsCount * (rowH + gap) + 56;
+  const periodTitle = params.period === 'daily' ? 'Daily' : params.period === 'weekly' ? 'Weekly' : 'Monthly';
+
+  const clipDefs: string[] = [];
+  const rowsSvg =
+    params.rows.length === 0
+      ? `
+        <rect x="30" y="${startY}" width="${width - 60}" height="74" rx="12" fill="#120824" stroke="#2E1065" stroke-width="1.5"/>
+        <text x="${width / 2}" y="${startY + 44}" text-anchor="middle" fill="#C4B5FD" font-size="16" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">No wagers recorded for this period yet.</text>
+      `
+      : params.rows
+          .map((row, idx) => {
+            const rank = idx + 1;
+            const y = startY + idx * (rowH + gap);
+            const cy = y + rowH / 2;
+
+            const fill =
+              rank === 1 ? '#312812' : rank === 2 ? '#232034' : rank === 3 ? '#2B1B15' : '#120824';
+            const stroke =
+              rank === 1 ? '#B45309' : rank === 2 ? '#64748B' : rank === 3 ? '#9A3412' : '#2E1065';
+            const rankColor =
+              rank === 1 ? '#FACC15' : rank === 2 ? '#E2E8F0' : rank === 3 ? '#FDBA74' : '#E9D5FF';
+            const nameColor =
+              rank === 1 ? '#FDE047' : rank === 2 ? '#F1F5F9' : rank === 3 ? '#FED7AA' : '#FAF5FF';
+
+            const initial = (row.username.trim()[0] ?? 'P').toUpperCase();
+            const clipId = `lbClip_${idx}`;
+            let avatarEl = `
+              <circle cx="104" cy="${cy}" r="18" fill="#2E1065" stroke="${stroke}" stroke-width="1.5"/>
+              <text x="104" y="${cy + 6}" text-anchor="middle" fill="#FAF5FF" font-size="15" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(initial)}</text>
+            `;
+            if (row.avatarDataUri) {
+              clipDefs.push(`<clipPath id="${clipId}"><circle cx="104" cy="${cy}" r="18"/></clipPath>`);
+              avatarEl = `
+                <circle cx="104" cy="${cy}" r="19" fill="none" stroke="${stroke}" stroke-width="1.5"/>
+                <image href="${row.avatarDataUri}" x="86" y="${cy - 18}" width="36" height="36" clip-path="url(#${clipId})" preserveAspectRatio="xMidYMid slice"/>
+              `;
+            }
+
+            const safeName = row.username.length > 22 ? `${row.username.slice(0, 21)}…` : row.username;
+
+            return `
+              <g>
+                <rect x="30" y="${y}" width="${width - 60}" height="${rowH}" rx="11" fill="${fill}" stroke="${stroke}" stroke-opacity="0.72" stroke-width="1.4"/>
+                <text x="58" y="${cy + 6}" text-anchor="middle" fill="${rankColor}" font-size="18" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${rank}</text>
+                ${avatarEl}
+                <text x="136" y="${y + 25}" fill="${nameColor}" font-size="16" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(safeName)}</text>
+                <text x="136" y="${y + 43}" fill="#94A3B8" font-size="11.5" font-weight="600" font-family="DejaVu Sans Mono, Consolas, monospace">ID: ${escapeXml(row.userId)}</text>
+                <text x="${width - 48}" y="${cy + 6}" text-anchor="end" fill="#22C55E" font-size="17" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatChips(row.wageredCents))}</text>
+              </g>
+            `;
+          })
+          .join('');
 
   const body = `
-    ${avatarSvg}
-    <text x="200" y="92" fill="#C4B5FD" font-size="16" font-weight="700" letter-spacing="1.2" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HOKAS BET • WALLET</text>
-    <text x="200" y="128" fill="#FAF5FF" font-size="34" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.username)}</text>
-    <rect x="498" y="54" width="286" height="122" rx="18" fill="#130826" fill-opacity="0.92" stroke="#A855F7" stroke-opacity="0.65" stroke-width="2"/>
-    <text x="524" y="92" fill="#C4B5FD" font-size="13" font-weight="800" letter-spacing="1" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">BALANCE</text>
-    <text x="524" y="144" fill="#22C55E" font-size="40" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.balanceCents))}</text>
+    <defs>${clipDefs.join('')}</defs>
+    <text x="32" y="50" fill="#FAF5FF" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HOKAS BET Top Wagers: ${escapeXml(periodTitle)}</text>
+    <text x="${width - 32}" y="49" text-anchor="end" fill="#9CA3AF" font-size="15" font-weight="600" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.dateLabel)}</text>
+    ${rowsSvg}
+    <circle cx="48" cy="${height - 26}" r="14" fill="#2E1065" stroke="#A855F7" stroke-width="2"/>
+    <text x="48" y="${height - 21}" text-anchor="middle" fill="#FDE047" font-size="12" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HB</text>
+    <text x="72" y="${height - 20}" fill="#E9D5FF" font-size="16" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HOKAS BET</text>
+    <text x="${width - 32}" y="${height - 20}" text-anchor="end" fill="#9CA3AF" font-size="12.5" font-weight="600" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">$0.01 = 2 Chips</text>
   `;
 
-  return renderSvgToPng(svgShell(width, height, '#A855F7', body));
+  return renderSvgToPng(svgShell(width, height, '#A855F7', body), width);
 }
 
 export function renderProfileCardImage(params: {
@@ -760,6 +915,34 @@ export function renderDiceSliderImage(params: {
   return renderSvgToPng(svgShell(width, height, accent, body));
 }
 
+export function renderCoinflipChooseImage(betCents: number): Buffer {
+  const width = 860;
+  const height = 340;
+  const headsUri = getSlotIconUri('COIN_HEADS');
+  const tailsUri = getSlotIconUri('COIN_TAILS');
+
+  const coinBlock = (cx: number, uri: string | null, label: string, sub: string, color: string, clipId: string) =>
+    uri
+      ? `
+        <defs><clipPath id="${clipId}"><circle cx="${cx}" cy="196" r="68"/></clipPath></defs>
+        <circle cx="${cx}" cy="196" r="74" fill="${color}" fill-opacity="0.16" stroke="${color}" stroke-width="3"/>
+        <image href="${uri}" x="${cx - 70}" y="126" width="140" height="140" clip-path="url(#${clipId})" preserveAspectRatio="xMidYMid slice"/>
+        <text x="${cx}" y="286" text-anchor="middle" fill="${color}" font-size="16" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${label} <tspan fill="#9CA3AF" font-size="12">(${sub})</tspan></text>
+      `
+      : `<circle cx="${cx}" cy="196" r="68" fill="#1E0B36" stroke="${color}" stroke-width="3"/>
+         <text x="${cx}" y="202" text-anchor="middle" fill="${color}" font-size="24" font-weight="900">${label}</text>`;
+
+  const body = `
+    ${headerBar(width, 'HOKAS BET • COINFLIP 50/50', `Wager: ${formatMoney(betCents)} • Choose Heads or Tails below`, 'PICK A SIDE', '#A855F7')}
+    ${coinBlock(225, headsUri, 'HEADS', '1.96x', '#FBBF24', 'cfHeadClip')}
+    <circle cx="430" cy="196" r="26" fill="#2E1065" stroke="#A855F7" stroke-width="2"/>
+    <text x="430" y="203" text-anchor="middle" fill="#FAF5FF" font-size="16" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">VS</text>
+    ${coinBlock(635, tailsUri, 'TAILS', '1.96x', '#C084FC', 'cfTailClip')}
+    ${footerBar(width, height, 'Click Heads or Tails below to flip immediately', 'Provably Fair 50/50')}
+  `;
+  return renderSvgToPng(svgShell(width, height, '#A855F7', body));
+}
+
 export function renderCoinflipImage(params: {
   choice: 'heads' | 'tails';
   result: 'heads' | 'tails';
@@ -1153,40 +1336,91 @@ export function renderKenoBoardImage(params: {
   payoutCents: number;
   multiplier: number;
 }): Buffer {
-  const width = 900;
-  const height = 450;
+  const width = 920;
+  const height = 456;
   const pickSet = new Set(params.picks);
   const drawnSet = new Set(params.drawn);
+  const isSelecting = params.drawn.length === 0;
   const hits = params.picks.filter((n) => drawnSet.has(n)).length;
-  const accent = params.payoutCents > 0 ? '#22C55E' : '#F43F5E';
+  const accent = isSelecting ? '#22C55E' : params.payoutCents > 0 ? '#22C55E' : '#F43F5E';
 
+  // 5 columns x 4 rows (numbers 1..20 matching Discord button grid!)
   const cells: string[] = [];
-  for (let n = 1; n <= 40; n++) {
-    const col = (n - 1) % 8;
-    const row = Math.floor((n - 1) / 8);
-    const x = 44 + col * 68;
-    const y = 114 + row * 56;
+  for (let n = 1; n <= 20; n++) {
+    const col = (n - 1) % 5;
+    const row = Math.floor((n - 1) / 5);
+    const x = 44 + col * 94;
+    const y = 114 + row * 72;
     const isPick = pickSet.has(n);
     const isDrawn = drawnSet.has(n);
-    const fill = isPick && isDrawn ? '#065F46' : isPick ? '#1E3A8A' : isDrawn ? '#334155' : '#0F172A';
-    const stroke = isPick && isDrawn ? '#22C55E' : isPick ? '#38BDF8' : isDrawn ? '#F59E0B' : '#1E293B';
+
+    let fill = '#130726';
+    let stroke = '#3B1D6A';
+    let textCol = '#E9D5FF';
+    let badge = '';
+
+    if (isSelecting) {
+      if (isPick) {
+        fill = '#14532D';
+        stroke = '#22C55E';
+        textCol = '#FFFFFF';
+        badge = `<circle cx="${x + 70}" cy="${y + 14}" r="4.5" fill="#4ADE80"/>`;
+      }
+    } else if (isPick && isDrawn) {
+      fill = '#15803D';
+      stroke = '#FBBF24';
+      textCol = '#FFFFFF';
+      badge = `<circle cx="${x + 70}" cy="${y + 14}" r="5" fill="#FBBF24"/>`;
+    } else if (isPick) {
+      fill = '#4C1D95';
+      stroke = '#A855F7';
+      textCol = '#DDD6FE';
+    } else if (isDrawn) {
+      fill = '#78350F';
+      stroke = '#F59E0B';
+      textCol = '#FEF3C7';
+    }
+
     cells.push(`
-      <rect x="${x}" y="${y}" width="60" height="48" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
-      <text x="${x + 30}" y="${y + 30}" text-anchor="middle" fill="#F8FAFC" font-size="17" font-weight="800" font-family="Consolas, monospace">${n}</text>
+      <rect x="${x}" y="${y}" width="84" height="62" rx="13" fill="${fill}" stroke="${stroke}" stroke-width="${isPick || isDrawn ? 2.6 : 1.5}"/>
+      <text x="${x + 42}" y="${y + 39}" text-anchor="middle" fill="${textCol}" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${n}</text>
+      ${badge}
     `);
   }
 
+  // Drawn balls tray in right panel (up to 8 balls)
+  const ballsSvg = params.drawn
+    .slice(0, 8)
+    .map((num, idx) => {
+      const col = idx % 4;
+      const row = Math.floor(idx / 4);
+      const bx = 576 + col * 72;
+      const by = 216 + row * 44;
+      const isHit = pickSet.has(num);
+      return `
+        <circle cx="${bx}" cy="${by}" r="18" fill="${isHit ? '#16A34A' : '#1E0B36'}" stroke="${isHit ? '#FBBF24' : '#A855F7'}" stroke-width="2"/>
+        <text x="${bx}" y="${by + 6}" text-anchor="middle" fill="#FAF5FF" font-size="14" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${num}</text>
+      `;
+    })
+    .join('');
+
+  const badgeText = isSelecting
+    ? `SELECTED: ${params.picks.length}/8`
+    : `${hits} HITS • ${params.multiplier.toFixed(2)}x`;
+
   const body = `
-    ${headerBar(width, 'KENO 40-BALL', `Picked ${params.picks.length} numbers • 10 balls drawn`, `${hits} HITS • ${params.multiplier.toFixed(2)}x`, accent)}
+    ${headerBar(width, 'HOKAS BET • KENO 20-BALL', isSelecting ? `Wager: ${formatMoney(params.betCents)} • Tap numbers (1–8), then press Green Start!` : `Picked ${params.picks.length} numbers • 8 winning balls drawn`, badgeText, accent)}
     ${cells.join('')}
-    <rect x="604" y="114" width="260" height="272" rx="16" fill="#111A2E" stroke="#1E293B"/>
-    <text x="628" y="156" fill="#94A3B8" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">MATCHES</text>
-    <text x="628" y="198" fill="${accent}" font-size="38" font-weight="900" font-family="Segoe UI, Arial, sans-serif">${hits} / ${params.picks.length}</text>
-    <text x="628" y="246" fill="#94A3B8" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">WAGER</text>
-    <text x="628" y="274" fill="#F8FAFC" font-size="22" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
-    <text x="628" y="320" fill="#94A3B8" font-size="12" font-weight="700" font-family="Segoe UI, Arial, sans-serif">PAYOUT</text>
-    <text x="628" y="352" fill="${accent}" font-size="26" font-weight="800" font-family="Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.payoutCents))}</text>
-    ${footerBar(width, height, 'Green = Hit • Blue = Your Pick • Amber = Drawn', 'Provably Fair Keno')}
+    <rect x="530" y="114" width="354" height="278" rx="18" fill="#100622" stroke="#2E1065" stroke-width="1.8"/>
+    <text x="556" y="152" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting ? 'SELECTED NUMBERS' : 'MATCHES &amp; BALLS DRAWN'}</text>
+    <text x="556" y="186" fill="${accent}" font-size="28" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting ? `${params.picks.length} / 8 Picks` : `${hits} / ${params.picks.length} Hits`}</text>
+    ${isSelecting ? `<text x="556" y="226" fill="#E9D5FF" font-size="14" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${params.picks.length > 0 ? escapeXml(params.picks.slice().sort((a, b) => a - b).join(', ')) : 'No numbers selected yet'}</text>` : ballsSvg}
+    <line x1="556" y1="290" x2="858" y2="290" stroke="#2E1065"/>
+    <text x="556" y="324" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">WAGER</text>
+    <text x="556" y="356" fill="#FAF5FF" font-size="22" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
+    <text x="720" y="324" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting ? 'STATUS' : 'PAYOUT'}</text>
+    <text x="720" y="356" fill="${accent}" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting ? 'READY' : escapeXml(formatMoney(params.payoutCents))}</text>
+    ${footerBar(width, height, isSelecting ? 'Selected numbers turn GREEN • Click Green Start to draw 8 balls' : 'Green+Gold = Hit • Purple = Your Pick • Amber = Drawn', 'Provably Fair Keno')}
   `;
   return renderSvgToPng(svgShell(width, height, accent, body));
 }

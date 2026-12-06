@@ -12,6 +12,7 @@ import {
 } from 'discord.js';
 import { formatMoney, parseAmountCents } from '../config.js';
 import {
+  renderCoinflipChooseImage,
   renderCoinflipImage,
   renderDiceSliderImage,
   renderKenoBoardImage,
@@ -63,14 +64,14 @@ function pickSlotSymbol(f: number): string {
 }
 
 const KENO_PAYOUTS: Record<number, Record<number, number>> = {
-  1: { 1: 3.6 },
-  2: { 2: 12 },
-  3: { 2: 2.5, 3: 42 },
-  4: { 2: 1.5, 3: 8, 4: 110 },
-  5: { 2: 1, 3: 4, 4: 22, 5: 350 },
-  6: { 3: 2.5, 4: 10, 5: 75, 6: 600 },
-  7: { 3: 1.5, 4: 6, 5: 35, 6: 220, 7: 1000 },
-  8: { 3: 1, 4: 4, 5: 18, 6: 100, 7: 450, 8: 1500 },
+  1: { 1: 2.3 },
+  2: { 1: 0.5, 2: 5.5 },
+  3: { 2: 1.8, 3: 13.5 },
+  4: { 2: 1.2, 3: 4.5, 4: 34 },
+  5: { 2: 1.0, 3: 2.8, 4: 11, 5: 70 },
+  6: { 3: 1.8, 4: 6.5, 5: 28, 6: 160 },
+  7: { 3: 1.3, 4: 4.0, 5: 15, 6: 65, 7: 280 },
+  8: { 3: 1.0, 4: 2.5, 5: 8.5, 6: 32, 7: 130, 8: 500 },
 };
 
 async function runSimpleGame(
@@ -155,38 +156,139 @@ async function runSimpleGame(
   });
 }
 
+async function resolveCoinflipSpin(
+  ctx: BotContext,
+  userId: string,
+  username: string,
+  betCents: number,
+  choice: 'heads' | 'tails',
+) {
+  return await ctx.db.withUserLock(userId, async () => {
+    const placed = ctx.db.placeBetAtomic(userId, username, betCents);
+    const f = deriveFloat(placed.serverSeed, placed.clientSeed, placed.nonce, 0);
+    const result: 'heads' | 'tails' = f < 0.5 ? 'heads' : 'tails';
+    const won = result === choice;
+    const multiplier = won ? 1.96 : 0;
+    const payoutCents = won ? Math.floor(betCents * multiplier) : 0;
+
+    const settled = ctx.db.settleBetAtomic({
+      userId,
+      game: 'coinflip',
+      betCents,
+      payoutCents,
+      multiplier,
+      outcome: won ? 'win' : 'loss',
+      clientSeed: placed.clientSeed,
+      serverSeed: placed.serverSeed,
+      serverSeedHash: placed.serverSeedHash,
+      nonce: placed.nonce,
+      details: { choice, result },
+    });
+
+    const png = renderCoinflipImage({ choice, result, betCents, payoutCents, won });
+    const attachment = new AttachmentBuilder(png, { name: 'coinflip.png' });
+    const embed = new EmbedBuilder()
+      .setColor(won ? 0x22c55e : 0xf43f5e)
+      .setTitle(`Coinflip • ${result.toUpperCase()}`)
+      .setDescription(
+        `${won ? `You won **${formatMoney(payoutCents)}**!` : `Landed on **${result.toUpperCase()}**. Better luck next flip!`}\n**Balance:** ${formatMoney(settled.newBalanceCents)} • **Bet ID:** \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
+      )
+      .setImage('attachment://coinflip.png');
+
+    const components = getEndGameComponents(settled.newlyEligibleRanks, {
+      userId,
+      game: 'coinflip',
+      betCents,
+      params: { side: choice },
+    });
+
+    return { embeds: [embed], files: [attachment], components };
+  });
+}
+
 export const coinflipCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('coinflip')
     .setDescription('Flip a provably fair coin (1.96x payout)')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addStringOption((o) =>
       o
         .setName('side')
-        .setDescription('Heads or Tails')
-        .setRequired(true)
+        .setDescription('Optional: Heads or Tails (leave empty for picker buttons)')
         .addChoices({ name: 'Heads', value: 'heads' }, { name: 'Tails', value: 'tails' }),
     ),
   async execute(interaction, ctx) {
-    const bet = interaction.options.getNumber('bet', true);
-    const choice = interaction.options.getString('side', true) as 'heads' | 'tails';
-    await runSimpleGame(interaction, ctx, 'coinflip', bet, (betCents, seeds) => {
-      const f = deriveFloat(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 0);
-      const result: 'heads' | 'tails' = f < 0.5 ? 'heads' : 'tails';
-      const won = result === choice;
-      const multiplier = won ? 1.96 : 0;
-      const payoutCents = won ? Math.floor(betCents * multiplier) : 0;
-      return {
-        payoutCents,
-        multiplier,
-        outcome: won ? 'win' : 'loss',
-        png: renderCoinflipImage({ choice, result, betCents, payoutCents, won }),
-        title: `Coinflip • ${result.toUpperCase()}`,
-        description: won ? `You won **${formatMoney(payoutCents)}**!` : `Landed on **${result.toUpperCase()}**. Better luck next flip!`,
-        color: won ? 0x22c55e : 0xf43f5e,
-        details: { choice, result },
-        replayParams: { side: choice },
-      };
+    const disabled = checkGameAllowed(ctx, 'coinflip');
+    if (disabled) {
+      await interaction.reply({ content: disabled, ephemeral: true });
+      return;
+    }
+    const betCents = parseAmountCents(interaction.options.getNumber('bet', true));
+    const betErr = validateBetInput(betCents);
+    if (betErr || !betCents) {
+      await interaction.reply({ content: betErr ?? 'Invalid bet.', ephemeral: true });
+      return;
+    }
+
+    const directSide = interaction.options.getString('side')?.toLowerCase() as 'heads' | 'tails' | undefined;
+    if (directSide === 'heads' || directSide === 'tails') {
+      try {
+        const res = await resolveCoinflipSpin(ctx, interaction.user.id, interaction.user.username, betCents, directSide);
+        const msg = await interaction.reply({ ...res, fetchReply: true });
+        scheduleAutoDelete(msg);
+      } catch (err) {
+        await interaction.reply({ content: err instanceof Error ? err.message : 'Bet failed.', ephemeral: true });
+      }
+      return;
+    }
+
+    const u = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
+    if (u.balance_cents < betCents) {
+      await interaction.reply({ content: `Insufficient balance. Available: **${formatMoney(u.balance_cents)}**.`, ephemeral: true });
+      return;
+    }
+
+    const previewPng = renderCoinflipChooseImage(betCents);
+    const previewAtt = new AttachmentBuilder(previewPng, { name: 'coinflip_choose.png' });
+    const chooseEmbed = new EmbedBuilder()
+      .setColor(0xa855f7)
+      .setTitle('HOKAS BET • Coinflip')
+      .setDescription(`Wager: **${formatMoney(betCents)}** • Choose **Heads** or **Tails** below!`)
+      .setImage('attachment://coinflip_choose.png');
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId('cf_pick:heads').setLabel('Heads (1.96x)').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('cf_pick:tails').setLabel('Tails (1.96x)').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('cf_cancel').setLabel('Cancel').setStyle(ButtonStyle.Danger),
+    );
+
+    const msg = await interaction.reply({ embeds: [chooseEmbed], files: [previewAtt], components: [row], fetchReply: true });
+    scheduleAutoDelete(msg);
+    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
+
+    collector.on('collect', async (btn) => {
+      if (btn.user.id !== interaction.user.id) {
+        await btn.reply({ content: 'Start your own Coinflip with `.cf <bet>` or `/coinflip`.', ephemeral: true });
+        return;
+      }
+      collector.stop('done');
+      if (btn.customId === 'cf_cancel') {
+        await btn.update({ content: 'Coinflip cancelled.', embeds: [], files: [], components: [] });
+        return;
+      }
+      const chosen = btn.customId.endsWith('heads') ? 'heads' : 'tails';
+      await btn.deferUpdate();
+      try {
+        const res = await resolveCoinflipSpin(ctx, interaction.user.id, interaction.user.username, betCents, chosen);
+        await msg.edit(res);
+      } catch (err) {
+        await msg.edit({ content: err instanceof Error ? err.message : 'Bet failed.', embeds: [], files: [], components: [] });
+      }
+    });
+
+    collector.on('end', async (_, reason) => {
+      if (reason === 'time') {
+        await msg.edit({ components: [] }).catch(() => {});
+      }
     });
   },
 };
@@ -195,7 +297,7 @@ export const diceCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('dice')
     .setDescription('Roll 0.00–100.00 over or under a target')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addStringOption((o) =>
       o
         .setName('direction')
@@ -237,7 +339,7 @@ export const slotsCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('slots')
     .setDescription('Spin the 3×3 neon slot machine')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1)),
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1)),
   async execute(interaction, ctx) {
     const bet = interaction.options.getNumber('bet', true);
     await runSimpleGame(interaction, ctx, 'slots', bet, (betCents, seeds) => {
@@ -358,7 +460,7 @@ export const rouletteCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('roulette')
     .setDescription('Play Casino Roulette with interactive betting pad & wheel spin (or pass choice directly)')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addStringOption((o) =>
       o.setName('choice').setDescription('Optional direct pick: red, blue, green, even, odd, 1st12, 0–36'),
     ),
@@ -525,7 +627,7 @@ export const plinkoCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('plinko')
     .setDescription('Drop a ball down the Plinko peg board')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addStringOption((o) =>
       o
         .setName('risk')
@@ -566,7 +668,7 @@ export const limboCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('limbo')
     .setDescription('Pick any target multiplier (1.10x to 1000x)')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addNumberOption((o) =>
       o.setName('target').setDescription('Target multiplier').setRequired(true).setMinValue(1.1).setMaxValue(1000),
     ),
@@ -593,48 +695,200 @@ export const limboCommand: CommandModule = {
   },
 };
 
+async function resolveKenoDraw(
+  ctx: BotContext,
+  userId: string,
+  username: string,
+  betCents: number,
+  picks: number[],
+) {
+  return await ctx.db.withUserLock(userId, async () => {
+    const placed = ctx.db.placeBetAtomic(userId, username, betCents);
+    const pool = Array.from({ length: 20 }, (_, i) => i + 1);
+    const shuffled = fairShuffle(pool, placed.serverSeed, placed.clientSeed, placed.nonce, 0);
+    const drawn = shuffled.slice(0, 8);
+    const drawnSet = new Set(drawn);
+    const hits = picks.filter((n) => drawnSet.has(n)).length;
+    const mult = KENO_PAYOUTS[picks.length]?.[hits] ?? 0;
+    const payoutCents = Math.floor(betCents * mult);
+    const won = payoutCents > 0;
+
+    const settled = ctx.db.settleBetAtomic({
+      userId,
+      game: 'keno',
+      betCents,
+      payoutCents,
+      multiplier: mult,
+      outcome: won ? 'win' : 'loss',
+      clientSeed: placed.clientSeed,
+      serverSeed: placed.serverSeed,
+      serverSeedHash: placed.serverSeedHash,
+      nonce: placed.nonce,
+      details: { picks, drawn, hits },
+    });
+
+    const png = renderKenoBoardImage({ picks, drawn, betCents, payoutCents, multiplier: mult });
+    const attachment = new AttachmentBuilder(png, { name: 'keno.png' });
+    const embed = new EmbedBuilder()
+      .setColor(won ? 0x22c55e : 0xf43f5e)
+      .setTitle(`Keno • ${hits} Hits`)
+      .setDescription(
+        `${won ? `Matched **${hits}** numbers for **${formatMoney(payoutCents)}** (${mult}x)!` : `Matched ${hits} of ${picks.length} picks.`}\n**Balance:** ${formatMoney(settled.newBalanceCents)} • **Bet ID:** \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
+      )
+      .setImage('attachment://keno.png');
+
+    const components = getEndGameComponents(settled.newlyEligibleRanks, {
+      userId,
+      game: 'keno',
+      betCents,
+    });
+
+    return { embeds: [embed], files: [attachment], components };
+  });
+}
+
 export const kenoCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('keno')
-    .setDescription('Pick 1–8 numbers from 1–40 (comma-separated, e.g. "3,7,14,22,35")')
-    .addNumberOption((o) => o.setName('bet').setDescription('Bet in USD').setRequired(true).setMinValue(0.1))
-    .addStringOption((o) => o.setName('numbers').setDescription('1 to 8 unique numbers (1–40)').setRequired(true)),
+    .setDescription('Pick 1–8 numbers on the 20-ball Keno board and press Green Start')
+    .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1)),
   async execute(interaction, ctx) {
-    const bet = interaction.options.getNumber('bet', true);
-    const raw = interaction.options.getString('numbers', true);
-    const picks = Array.from(
-      new Set(
-        raw
-          .split(/[\s,]+/)
-          .map((x) => Number(x))
-          .filter((n) => Number.isInteger(n) && n >= 1 && n <= 40),
-      ),
-    );
-    if (picks.length < 1 || picks.length > 8) {
-      await interaction.reply({ content: 'Provide 1 to 8 unique integers between 1 and 40.', ephemeral: true });
+    const disabled = checkGameAllowed(ctx, 'keno');
+    if (disabled) {
+      await interaction.reply({ content: disabled, ephemeral: true });
+      return;
+    }
+    const betCents = parseAmountCents(interaction.options.getNumber('bet', true));
+    const betErr = validateBetInput(betCents);
+    if (betErr || !betCents) {
+      await interaction.reply({ content: betErr ?? 'Invalid bet.', ephemeral: true });
       return;
     }
 
-    await runSimpleGame(interaction, ctx, 'keno', bet, (betCents, seeds) => {
-      const pool = Array.from({ length: 40 }, (_, i) => i + 1);
-      const shuffled = fairShuffle(pool, seeds.serverSeed, seeds.clientSeed, seeds.nonce, 0);
-      const drawn = shuffled.slice(0, 10);
-      const drawnSet = new Set(drawn);
-      const hits = picks.filter((n) => drawnSet.has(n)).length;
-      const mult = KENO_PAYOUTS[picks.length]?.[hits] ?? 0;
-      const payoutCents = Math.floor(betCents * mult);
-      const won = payoutCents > 0;
-      return {
-        payoutCents,
-        multiplier: mult,
-        outcome: won ? 'win' : 'loss',
-        png: renderKenoBoardImage({ picks, drawn, betCents, payoutCents, multiplier: mult }),
-        title: `Keno • ${hits} Hits`,
-        description: won ? `Matched **${hits}** numbers for **${formatMoney(payoutCents)}** (${mult}x)!` : `Matched ${hits} of ${picks.length} picks.`,
-        color: won ? 0x22c55e : 0xf43f5e,
-        details: { picks, drawn, hits },
-        replayParams: { numbers: picks.join(',') },
-      };
+    const u = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
+    if (u.balance_cents < betCents) {
+      await interaction.reply({ content: `Insufficient balance. Available: **${formatMoney(u.balance_cents)}**.`, ephemeral: true });
+      return;
+    }
+
+    const selected = new Set<number>();
+
+    const buildKenoPickerPayload = () => {
+      const picks = Array.from(selected).sort((a, b) => a - b);
+      const png = renderKenoBoardImage({ picks, drawn: [], betCents, payoutCents: 0, multiplier: 0 });
+      const attachment = new AttachmentBuilder(png, { name: 'keno_board.png' });
+      const embed = new EmbedBuilder()
+        .setColor(picks.length > 0 ? 0x22c55e : 0xa855f7)
+        .setTitle('HOKAS BET • Keno 20-Ball Picker')
+        .setDescription(
+          `Wager: **${formatMoney(betCents)}** • Selected (**${picks.length}/8**): ${picks.length > 0 ? picks.map((n) => `\`${n}\``).join(', ') : '*Tap numbers below*'}\nSelected numbers turn **green**. Press the **Green Start** button when ready!`,
+        )
+        .setImage('attachment://keno_board.png');
+
+      const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+      for (let r = 0; r < 4; r++) {
+        const row = new ActionRowBuilder<ButtonBuilder>();
+        for (let c = 0; c < 5; c++) {
+          const n = r * 5 + c + 1;
+          const isPicked = selected.has(n);
+          row.addComponents(
+            new ButtonBuilder()
+              .setCustomId(`keno_n_${n}`)
+              .setLabel(`${n}`)
+              .setStyle(isPicked ? ButtonStyle.Success : ButtonStyle.Secondary),
+          );
+        }
+        rows.push(row);
+      }
+
+      const ctrlRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId('keno_start')
+          .setLabel('Start')
+          .setStyle(ButtonStyle.Success)
+          .setDisabled(picks.length === 0),
+        new ButtonBuilder().setCustomId('keno_quick').setLabel('Quick Pick (5)').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId('keno_clear')
+          .setLabel('Clear')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(picks.length === 0),
+        new ButtonBuilder().setCustomId('keno_cancel').setLabel('Cancel').setStyle(ButtonStyle.Danger),
+      );
+      rows.push(ctrlRow);
+
+      return { embeds: [embed], files: [attachment], components: rows };
+    };
+
+    const msg = await interaction.reply({ ...buildKenoPickerPayload(), fetchReply: true });
+    scheduleAutoDelete(msg);
+    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
+
+    collector.on('collect', async (btn) => {
+      if (btn.user.id !== interaction.user.id) {
+        await btn.reply({ content: 'Start your own Keno board with `.keno <bet>` or `/keno`.', ephemeral: true });
+        return;
+      }
+
+      if (btn.customId === 'keno_cancel') {
+        collector.stop('cancelled');
+        await btn.update({ content: 'Keno round cancelled (no chips deducted).', embeds: [], files: [], components: [] });
+        return;
+      }
+
+      if (btn.customId === 'keno_clear') {
+        selected.clear();
+        await btn.update(buildKenoPickerPayload());
+        return;
+      }
+
+      if (btn.customId === 'keno_quick') {
+        selected.clear();
+        const pool = Array.from({ length: 20 }, (_, i) => i + 1);
+        for (let i = 0; i < 5; i++) {
+          const idx = Math.floor(Math.random() * pool.length);
+          selected.add(pool.splice(idx, 1)[0]);
+        }
+        await btn.update(buildKenoPickerPayload());
+        return;
+      }
+
+      if (btn.customId.startsWith('keno_n_')) {
+        const num = Number(btn.customId.split('_').pop());
+        if (selected.has(num)) {
+          selected.delete(num);
+        } else {
+          if (selected.size >= 8) {
+            await btn.reply({ content: 'Maximum 8 numbers can be picked! Tap a green number to unselect it.', ephemeral: true });
+            return;
+          }
+          selected.add(num);
+        }
+        await btn.update(buildKenoPickerPayload());
+        return;
+      }
+
+      if (btn.customId === 'keno_start') {
+        const picks = Array.from(selected).sort((a, b) => a - b);
+        if (picks.length === 0) {
+          await btn.reply({ content: 'Pick at least 1 number first!', ephemeral: true });
+          return;
+        }
+        collector.stop('started');
+        await btn.deferUpdate();
+        try {
+          const res = await resolveKenoDraw(ctx, interaction.user.id, interaction.user.username, betCents, picks);
+          await msg.edit(res);
+        } catch (err) {
+          await msg.edit({ content: err instanceof Error ? err.message : 'Bet failed.', embeds: [], files: [], components: [] });
+        }
+      }
+    });
+
+    collector.on('end', async (_, reason) => {
+      if (reason === 'time') {
+        await msg.edit({ components: [] }).catch(() => {});
+      }
     });
   },
 };

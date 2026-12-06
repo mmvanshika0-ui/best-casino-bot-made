@@ -75,10 +75,10 @@ function normalizeBet(raw: string | undefined, maxBalanceCents?: number): number
   if (!raw) return undefined;
   const clean = raw.toLowerCase().replace(/^\$/, '');
   if (clean === 'all' || clean === 'max') {
-    return maxBalanceCents ? Math.max(0.1, Number((maxBalanceCents / 100).toFixed(2))) : undefined;
+    return maxBalanceCents && maxBalanceCents > 0 ? maxBalanceCents : undefined;
   }
   if (clean === 'half') {
-    return maxBalanceCents ? Math.max(0.1, Number((maxBalanceCents / 200).toFixed(2))) : undefined;
+    return maxBalanceCents && maxBalanceCents > 0 ? Math.max(1, Math.floor(maxBalanceCents / 2)) : undefined;
   }
   const n = Number(clean);
   return Number.isFinite(n) ? n : undefined;
@@ -203,7 +203,6 @@ function parseCommandArgs(cmdName: string, args: string[], userBalanceCents: num
       break;
     case 'keno':
       setNum('bet', args[0]);
-      if (args.length > 1) out.strings.numbers = args.slice(1).join(',');
       break;
     case 'towers':
       setNum('bet', args[0]);
@@ -230,7 +229,7 @@ function parseCommandArgs(cmdName: string, args: string[], userBalanceCents: num
       setNum('amount', args[0]);
       break;
     case 'leaderboard':
-      if (args[0]) out.strings.metric = args[0].toLowerCase();
+      if (args[0]) out.strings.timeframe = args[0].toLowerCase();
       break;
     case 'fairness':
       if (args[0]) out.strings.new_client_seed = args[0];
@@ -295,12 +294,12 @@ function parseCommandArgs(cmdName: string, args: string[], userBalanceCents: num
 
 function usageHint(cmdName: string): string {
   const hints: Record<string, string> = {
-    deposit: 'Usage: `.deposit <coin> <amount_usd>` (e.g. `.dep ltc 10`)',
-    withdraw: 'Usage: `.withdraw <coin> <amount_usd> <address>`',
+    deposit: 'Usage: `.deposit <coin> <amount_usd>` (e.g. `.depo ltc 1`, `$0.01 = 2 Chips`)',
+    withdraw: 'Usage: `.withdraw <coin> <chips> <address>` (e.g. `.wd ltc 400 <addr>`, min `400 Chips = $2.00`)',
     'deposit-status': 'Usage: `.deposit-status <invoice_id>`',
-    vault: 'Usage: `.vault <deposit|withdraw> <amount>`',
-    tip: 'Usage: `.tip <@user> <amount>`',
-    convert: 'Usage: `.convert <coin> <amount>`',
+    vault: 'Usage: `.vault <deposit|withdraw> <chips>`',
+    tip: 'Usage: `.tip <@user> <chips>`',
+    convert: 'Usage: `.convert <coin> <amount_usd>`',
     coinflip: 'Usage: `.cf <bet> <heads|tails>` (or `.cf 5 h`)',
     dice: 'Usage: `.dice <bet> <over|under> <target>` (e.g. `.dice 5 under 50`)',
     slots: 'Usage: `.slots <bet>`',
@@ -311,7 +310,7 @@ function usageHint(cmdName: string): string {
     hilo: 'Usage: `.hilo <bet>`',
     plinko: 'Usage: `.plinko <bet> [low|medium|high] [8|12]`',
     limbo: 'Usage: `.limbo <bet> <target_multiplier>`',
-    keno: 'Usage: `.keno <bet> <1,5,12,24,33>`',
+    keno: 'Usage: `.keno <bet>` (e.g. `.keno 10`)',
     towers: 'Usage: `.towers <bet> [easy|medium]`',
     rps: 'Usage: `.rps <bet> <rock|paper|scissors>`',
     duel: 'Usage: `.duel <@user> <bet> [coinflip|dice]`',

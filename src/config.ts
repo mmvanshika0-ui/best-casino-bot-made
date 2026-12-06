@@ -12,12 +12,14 @@ export interface RankTier {
   envRoleKey: string;
 }
 
+export const CHIPS_PER_USD = 200; // $0.01 = 2 Chips ($1.00 = 200 Chips)
+
 export const RANK_TIERS: RankTier[] = [
   {
     id: 'bronze',
     name: 'Bronze',
-    wagerRequiredCents: 100_00, // $100
-    bonusCents: 2_50,
+    wagerRequiredCents: 20_000, // $100 (20,000 Chips)
+    bonusCents: 500,
     rakebackBps: 50, // 0.5%
     color: '#CD7F32',
     accentColor: '#F59E0B',
@@ -26,8 +28,8 @@ export const RANK_TIERS: RankTier[] = [
   {
     id: 'silver',
     name: 'Silver',
-    wagerRequiredCents: 500_00, // $500
-    bonusCents: 10_00,
+    wagerRequiredCents: 100_000, // $500 (100,000 Chips)
+    bonusCents: 2_000,
     rakebackBps: 100, // 1.0%
     color: '#CBD5E1',
     accentColor: '#94A3B8',
@@ -36,8 +38,8 @@ export const RANK_TIERS: RankTier[] = [
   {
     id: 'gold',
     name: 'Gold',
-    wagerRequiredCents: 2_500_00, // $2,500
-    bonusCents: 35_00,
+    wagerRequiredCents: 500_000, // $2,500 (500,000 Chips)
+    bonusCents: 7_000,
     rakebackBps: 150, // 1.5%
     color: '#FBBF24',
     accentColor: '#FDE047',
@@ -46,8 +48,8 @@ export const RANK_TIERS: RankTier[] = [
   {
     id: 'platinum',
     name: 'Platinum',
-    wagerRequiredCents: 10_000_00, // $10,000
-    bonusCents: 100_00,
+    wagerRequiredCents: 2_000_000, // $10,000 (2,000,000 Chips)
+    bonusCents: 20_000,
     rakebackBps: 200, // 2.0%
     color: '#38BDF8',
     accentColor: '#7DD3FC',
@@ -56,8 +58,8 @@ export const RANK_TIERS: RankTier[] = [
   {
     id: 'diamond',
     name: 'Diamond',
-    wagerRequiredCents: 50_000_00, // $50,000
-    bonusCents: 350_00,
+    wagerRequiredCents: 10_000_000, // $50,000 (10,000,000 Chips)
+    bonusCents: 70_000,
     rakebackBps: 300, // 3.0%
     color: '#818CF8',
     accentColor: '#A5B4FC',
@@ -66,8 +68,8 @@ export const RANK_TIERS: RankTier[] = [
   {
     id: 'ruby',
     name: 'Ruby',
-    wagerRequiredCents: 150_000_00, // $150,000
-    bonusCents: 1_000_00,
+    wagerRequiredCents: 30_000_000, // $150,000 (30,000,000 Chips)
+    bonusCents: 200_000,
     rakebackBps: 400, // 4.0%
     color: '#F43F5E',
     accentColor: '#FB7185',
@@ -76,8 +78,8 @@ export const RANK_TIERS: RankTier[] = [
   {
     id: 'obsidian',
     name: 'Obsidian',
-    wagerRequiredCents: 500_000_00, // $500,000
-    bonusCents: 3_000_00,
+    wagerRequiredCents: 100_000_000, // $500,000 (100,000,000 Chips)
+    bonusCents: 600_000,
     rakebackBps: 500, // 5.0%
     color: '#A855F7',
     accentColor: '#D8B4FE',
@@ -199,9 +201,10 @@ export const COIN_CATALOG: Record<string, CoinMeta> = {
   },
 };
 
-function usdToCents(raw: string | undefined, fallbackUsd: number): number {
+function usdEnvToChips(raw: string | undefined, fallbackUsd: number): number {
   const n = Number(raw);
-  return Math.round((Number.isFinite(n) && n >= 0 ? n : fallbackUsd) * 100);
+  const usd = Number.isFinite(n) && n >= 0 ? n : fallbackUsd;
+  return Math.max(1, Math.round(usd * CHIPS_PER_USD));
 }
 
 function normalizeWebhookBaseUrl(): string {
@@ -247,27 +250,53 @@ export const config = {
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter((c) => c in COIN_CATALOG),
-  minBetCents: usdToCents(process.env.MIN_BET_USD, 0.1),
-  maxBetCents: usdToCents(process.env.MAX_BET_USD, 2500),
-  minDepositCents: usdToCents(process.env.MIN_DEPOSIT_USD, 2),
-  minWithdrawCents: usdToCents(process.env.MIN_WITHDRAW_USD, 5),
-  autoWithdrawMaxCents: usdToCents(process.env.AUTO_WITHDRAW_MAX_USD, 50),
-  userDailyWithdrawLimitCents: usdToCents(process.env.USER_DAILY_WITHDRAW_LIMIT_USD, 500),
-  globalDailyWithdrawLimitCents: usdToCents(process.env.GLOBAL_DAILY_WITHDRAW_LIMIT_USD, 5000),
-  playthroughMultiplier: Math.max(0, Number(process.env.PLAYTHROUGH_MULTIPLIER ?? 1) || 1),
+  minBetCents: usdEnvToChips(process.env.MIN_BET_USD, 0.005), // 1 Chip ($0.005)
+  maxBetCents: usdEnvToChips(process.env.MAX_BET_USD, 2500), // 500,000 Chips ($2,500)
+  minDepositCents: usdEnvToChips(process.env.MIN_DEPOSIT_USD, 1), // 200 Chips ($1.00)
+  minWithdrawCents: usdEnvToChips(process.env.MIN_WITHDRAW_USD, 2), // 400 Chips ($2.00)
+  autoWithdrawMaxCents: usdEnvToChips(process.env.AUTO_WITHDRAW_MAX_USD, 50), // 10,000 Chips ($50)
+  userDailyWithdrawLimitCents: usdEnvToChips(process.env.USER_DAILY_WITHDRAW_LIMIT_USD, 500),
+  globalDailyWithdrawLimitCents: usdEnvToChips(process.env.GLOBAL_DAILY_WITHDRAW_LIMIT_USD, 5000),
+  playthroughMultiplier: Math.max(0, Number(process.env.PLAYTHROUGH_MULTIPLIER ?? 10) || 10),
   rankRoleIds: Object.fromEntries(
     RANK_TIERS.map((t) => [t.id, process.env[t.envRoleKey] ?? '']),
   ) as Record<string, string>,
 };
 
-export function formatMoney(cents: number): string {
-  const sign = cents < 0 ? '-' : '';
-  const abs = Math.abs(cents) / 100;
-  return `${sign}$${abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export function chipsToUsd(chips: number): number {
+  return chips / CHIPS_PER_USD;
+}
+
+export function usdToChips(usd: number): number {
+  return Math.round(usd * CHIPS_PER_USD);
+}
+
+export function formatUsd(usd: number): string {
+  const sign = usd < 0 ? '-' : '';
+  return `${sign}$${Math.abs(usd).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export function formatUsdCents(usdCents: number): string {
+  return formatUsd(usdCents / 100);
+}
+
+export function formatChips(chips: number): string {
+  const sign = chips < 0 ? '-' : '';
+  return `${sign}${Math.abs(Math.round(chips)).toLocaleString('en-US')} Chips`;
+}
+
+export function formatMoney(chips: number): string {
+  return formatChips(chips);
 }
 
 export function parseAmountCents(input: number): number | null {
   if (!Number.isFinite(input) || input <= 0) return null;
-  const cents = Math.round(input * 100);
-  return cents > 0 ? cents : null;
+  const chips = Math.round(input);
+  return chips > 0 ? chips : null;
+}
+
+export function parseUsdToChips(usdInput: number): number | null {
+  if (!Number.isFinite(usdInput) || usdInput <= 0) return null;
+  const chips = Math.round(usdInput * CHIPS_PER_USD);
+  return chips > 0 ? chips : null;
 }

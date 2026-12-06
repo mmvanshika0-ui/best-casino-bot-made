@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { allCommands } from '../commandRegistry.js';
-import { RANK_TIERS } from '../config.js';
+import { config, formatChips, parseUsdToChips, RANK_TIERS, usdToChips } from '../config.js';
 import { CasinoDatabase } from '../db/database.js';
 import {
+  renderBalanceCardAnimatedGif,
   renderBalanceCardImage,
   renderBlackjackAnimatedDealGif,
   renderBlackjackTableImage,
+  renderCoinflipChooseImage,
   renderCoinflipImage,
   renderCrashAnimatedGif,
   renderCrashGraphImage,
@@ -14,6 +16,7 @@ import {
   renderHiloImage,
   renderHouseBalanceImage,
   renderKenoBoardImage,
+  renderLeaderboardImage,
   renderLimboImage,
   renderMinesBoardImage,
   renderPlinkoBoardImage,
@@ -54,20 +57,30 @@ test('Provably fair engine is deterministic and uniform', () => {
   assert.equal(s1.length, deck.length);
 });
 
-test('Database atomic bets, rank progression, and idempotent deposits', async () => {
+test('Chip exchange rate ($0.01 = 2 Chips) and economy limits', () => {
+  assert.equal(parseUsdToChips(0.01), 2);
+  assert.equal(usdToChips(1), 200);
+  assert.equal(usdToChips(2), 400);
+  assert.equal(formatChips(200), '200 Chips');
+  assert.equal(config.minDepositCents, 200); // $1.00 = 200 Chips
+  assert.equal(config.minWithdrawCents, 400); // $2.00 = 400 Chips
+  assert.equal(config.playthroughMultiplier, 10); // $1 deposit -> $10 wager (2,000 Chips)
+});
+
+test('Database atomic bets, rank progression, leaderboard, and idempotent deposits', async () => {
   const db = new CasinoDatabase(':memory:');
   const userId = '100000000000000001';
 
-  db.adjustBalance(userId, 200_00, 'admin_give', 'Seed balance', 'Tester');
-  const placed = db.placeBetAtomic(userId, 'Tester', 100_00);
-  assert.equal(placed.user.balance_cents, 100_00);
-  assert.equal(placed.user.wagered_cents, 100_00);
+  db.adjustBalance(userId, 40_000, 'admin_give', 'Seed balance', 'Tester');
+  const placed = db.placeBetAtomic(userId, 'Tester', 20_000);
+  assert.equal(placed.user.balance_cents, 20_000);
+  assert.equal(placed.user.wagered_cents, 20_000);
 
   const settled = db.settleBetAtomic({
     userId,
     game: 'coinflip',
-    betCents: 100_00,
-    payoutCents: 196_00,
+    betCents: 20_000,
+    payoutCents: 39_200,
     multiplier: 1.96,
     outcome: 'win',
     clientSeed: placed.clientSeed,
@@ -76,22 +89,31 @@ test('Database atomic bets, rank progression, and idempotent deposits', async ()
     nonce: placed.nonce,
   });
 
-  // Wagered $100 -> Bronze tier unlocked and claimable
-  assert.equal(settled.newBalanceCents, 296_00);
+  // Wagered 20,000 Chips ($100) -> Bronze tier unlocked and claimable
+  assert.equal(settled.newBalanceCents, 59_200);
   assert.equal(settled.newlyEligibleRanks.length, 1);
   assert.equal(settled.newlyEligibleRanks[0].id, 'bronze');
 
   const claimed = db.claimRankAtomic(userId, 'bronze');
   assert.equal(claimed.tier.id, 'bronze');
-  assert.equal(claimed.newBalanceCents, 296_00 + RANK_TIERS[0].bonusCents);
+  assert.equal(claimed.newBalanceCents, 59_200 + RANK_TIERS[0].bonusCents);
 
   assert.throws(() => db.claimRankAtomic(userId, 'bronze'), /already claimed/i);
 
-  // Idempotent deposit credit test
+  // Top wagerers query works
+  const top = db.getTopWagerersSince(Date.now() - 60_000, 10);
+  assert.equal(top.length, 1);
+  assert.equal(top[0].user_id, userId);
+  assert.equal(top[0].wagered_cents, 20_000);
+
+  // Idempotent deposit credit test: $1.00 = 200 Chips, 10x playthrough = 2,000 Chips
   const apirone = new ApironeService();
-  const inv = await apirone.createDepositInvoice(db, userId, 'ltc', 25_00);
+  const inv = await apirone.createDepositInvoice(db, userId, 'ltc', usdToChips(1));
   const firstCredit = db.creditDepositAtomic(inv.invoiceId, 'tx_abc123', 'completed');
   assert.equal(firstCredit.creditedNow, true);
+  assert.equal(firstCredit.newBalanceCents, 59_200 + RANK_TIERS[0].bonusCents + 200);
+  const userAfterDep = db.getOrCreateUser(userId);
+  assert.equal(userAfterDep.wager_req_cents, 2_000);
   const dupCredit = db.creditDepositAtomic(inv.invoiceId, 'tx_abc123', 'completed');
   assert.equal(dupCredit.creditedNow, false);
 
@@ -198,6 +220,7 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
     'slots',
   );
   assertValidPng(renderDiceSliderImage({ roll: 41.23, target: 50, direction: 'under', betCents: 10_00, payoutCents: 19_60, multiplier: 1.96, won: true }), 'dice');
+  assertValidPng(renderCoinflipChooseImage(15_00), 'coinflip_choose');
   assertValidPng(renderCoinflipImage({ choice: 'heads', result: 'heads', betCents: 15_00, payoutCents: 29_40, won: true }), 'coinflip_heads');
   assertValidPng(renderCoinflipImage({ choice: 'heads', result: 'tails', betCents: 15_00, payoutCents: 0, won: false }), 'coinflip_tails');
   assertValidPng(renderRouletteResultImage({ number: 17, color: 'black', choice: 'black', betCents: 20_00, payoutCents: 40_00, won: true }), 'roulette');
@@ -214,7 +237,8 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
     'plinko',
   );
   assertValidPng(renderLimboImage({ target: 2.5, rolled: 4.18, betCents: 10_00, payoutCents: 25_00, won: true }), 'limbo');
-  assertValidPng(renderKenoBoardImage({ picks: [3, 7, 14, 22, 35], drawn: [2, 7, 14, 19, 25, 29, 31, 35, 38, 40], betCents: 10_00, payoutCents: 40_00, multiplier: 4 }), 'keno');
+  assertValidPng(renderKenoBoardImage({ picks: [3, 7, 14], drawn: [], betCents: 10_00, payoutCents: 0, multiplier: 0 }), 'keno_select');
+  assertValidPng(renderKenoBoardImage({ picks: [3, 7, 14, 18], drawn: [2, 7, 11, 14, 15, 17, 19, 20], betCents: 10_00, payoutCents: 12_00, multiplier: 1.2 }), 'keno_result');
   assertValidPng(
     renderTowersImage({
       floors: 8,
@@ -258,7 +282,28 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
   assert.ok(slotsGif.length > 10_000, `slotsGif too small (${slotsGif.length})`);
   assert.equal(slotsGif.subarray(0, 6).toString('ascii'), 'GIF89a');
 
-  assertValidPng(renderBalanceCardImage({ username: 'xrowdevs', balanceCents: 100_00 }), 'balance');
+  assertValidPng(renderBalanceCardImage({ username: 'xrowdevs', balanceCents: 20_000 }), 'balance');
+  const balGif = renderBalanceCardAnimatedGif({ username: 'xrowdevs', balanceCents: 20_000 });
+  assert.ok(balGif.length > 5_000, `balGif too small (${balGif.length})`);
+  assert.equal(balGif.subarray(0, 6).toString('ascii'), 'GIF89a');
+
+  assertValidPng(
+    renderLeaderboardImage({
+      period: 'daily',
+      dateLabel: 'December 6, 2026',
+      rows: [
+        { userId: '1516852234011545688', username: 'v0lksverrat', wageredCents: 45_540 },
+        { userId: '1486979156574208001', username: 'real_jodtaitan', wageredCents: 13_664 },
+        { userId: '1523649972598341682', username: 'king_giant', wageredCents: 9_715 },
+      ],
+    }),
+    'leaderboard',
+  );
+
+  assertValidPng(
+    renderKenoBoardImage({ picks: [3, 7, 14], drawn: [], betCents: 10, payoutCents: 0, multiplier: 0 }),
+    'keno_picker',
+  );
   assertValidPng(renderRouletteTablePadImage({ betCents: 25_00, selectedChoice: 'red' }), 'roulette_pad');
 
   const rouletteGif = renderRouletteWheelAnimatedGif({

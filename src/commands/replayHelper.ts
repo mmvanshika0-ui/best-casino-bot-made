@@ -121,7 +121,7 @@ export async function handleReplayButton(
         return typeof val === 'string' ? val : null;
       },
       getNumber: (name: string) => {
-        if (name === 'bet') return nextBetCents / 100;
+        if (name === 'bet') return nextBetCents;
         const val = spec.params?.[name];
         return typeof val === 'number' ? val : null;
       },

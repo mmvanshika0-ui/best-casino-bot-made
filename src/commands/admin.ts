@@ -42,7 +42,7 @@ export const adminCommand: CommandModule = {
         .setName('give')
         .setDescription('Credit chips to a player')
         .addUserOption((o) => o.setName('user').setDescription('Target user').setRequired(true))
-        .addNumberOption((o) => o.setName('amount').setDescription('USD amount').setRequired(true).setMinValue(0.01))
+        .addNumberOption((o) => o.setName('amount').setDescription('Chips amount').setRequired(true).setMinValue(1))
         .addStringOption((o) => o.setName('reason').setDescription('Audit reason')),
     )
     .addSubcommand((sub) =>
@@ -50,7 +50,7 @@ export const adminCommand: CommandModule = {
         .setName('take')
         .setDescription('Deduct chips from a player')
         .addUserOption((o) => o.setName('user').setDescription('Target user').setRequired(true))
-        .addNumberOption((o) => o.setName('amount').setDescription('USD amount').setRequired(true).setMinValue(0.01))
+        .addNumberOption((o) => o.setName('amount').setDescription('Chips amount').setRequired(true).setMinValue(1))
         .addStringOption((o) => o.setName('reason').setDescription('Audit reason')),
     )
     .addSubcommand((sub) =>
@@ -58,7 +58,7 @@ export const adminCommand: CommandModule = {
         .setName('set-balance')
         .setDescription('Set exact balance of a user')
         .addUserOption((o) => o.setName('user').setDescription('Target user').setRequired(true))
-        .addNumberOption((o) => o.setName('amount').setDescription('Exact USD amount').setRequired(true).setMinValue(0)),
+        .addNumberOption((o) => o.setName('amount').setDescription('Exact Chips amount').setRequired(true).setMinValue(0)),
     )
     .addSubcommand((sub) =>
       sub
@@ -135,7 +135,7 @@ export const adminCommand: CommandModule = {
         .setName('create-promo')
         .setDescription('Create a redeemable promo code')
         .addStringOption((o) => o.setName('code').setDescription('Code text').setRequired(true))
-        .addNumberOption((o) => o.setName('amount').setDescription('USD bonus').setRequired(true).setMinValue(0.1))
+        .addNumberOption((o) => o.setName('amount').setDescription('Chips bonus').setRequired(true).setMinValue(1))
         .addIntegerOption((o) => o.setName('max_uses').setDescription('Max redemptions').setRequired(true).setMinValue(1))
         .addIntegerOption((o) => o.setName('wager_mult').setDescription('Playthrough multiplier').setMinValue(0)),
     )
@@ -145,7 +145,7 @@ export const adminCommand: CommandModule = {
       sub
         .setName('giveaway')
         .setDescription('Start a chip giveaway in the current channel')
-        .addNumberOption((o) => o.setName('amount').setDescription('Prize per winner (USD)').setRequired(true).setMinValue(0.5))
+        .addNumberOption((o) => o.setName('amount').setDescription('Prize per winner (Chips)').setRequired(true).setMinValue(1))
         .addIntegerOption((o) => o.setName('winners').setDescription('Number of winners').setRequired(true).setMinValue(1).setMaxValue(10))
         .addIntegerOption((o) => o.setName('seconds').setDescription('Duration in seconds').setRequired(true).setMinValue(10).setMaxValue(3600)),
     )
@@ -206,7 +206,7 @@ export const adminCommand: CommandModule = {
 
     if (sub === 'set-balance') {
       const target = interaction.options.getUser('user', true);
-      const cents = Math.round(interaction.options.getNumber('amount', true) * 100);
+      const cents = Math.round(interaction.options.getNumber('amount', true));
       await ctx.db.withUserLock(target.id, async () => {
         const u = ctx.db.getOrCreateUser(target.id, target.username);
         const diff = cents - u.balance_cents;

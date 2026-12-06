@@ -3,11 +3,12 @@ import {
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ComponentType,
   EmbedBuilder,
   SlashCommandBuilder,
 } from 'discord.js';
 import { formatMoney, parseAmountCents } from '../config.js';
-import { renderRankProgressImage } from '../graphics/casinoCards.js';
+import { renderLeaderboardImage, renderRankProgressImage, type LeaderboardRowInput } from '../graphics/casinoCards.js';
 import type { BotContext, CommandModule } from '../types.js';
 import { buildRankClaimRows } from './rankHelper.js';
 
@@ -64,8 +65,8 @@ export const dailyCommand: CommandModule = {
 
       const streak = now - user.last_daily_at <= dayMs * 2 ? Math.min(user.daily_streak + 1, 14) : 1;
       const rank = ctx.db.getCurrentRank(user.wagered_cents);
-      const baseCents = 1_00 + (rank ? Math.floor(rank.bonusCents * 0.05) : 0);
-      const rewardCents = baseCents + (streak - 1) * 25;
+      const baseCents = 200 + (rank ? Math.floor(rank.bonusCents * 0.05) : 0);
+      const rewardCents = baseCents + (streak - 1) * 50;
 
       const newBal = ctx.db.transaction(() => {
         ctx.db.db
@@ -95,7 +96,7 @@ export const weeklyCommand: CommandModule = {
         return;
       }
       const rank = ctx.db.getCurrentRank(user.wagered_cents);
-      const rewardCents = 2_50 + (rank ? Math.floor(rank.bonusCents * 0.15) : 0);
+      const rewardCents = 500 + (rank ? Math.floor(rank.bonusCents * 0.15) : 0);
       const newBal = ctx.db.transaction(() => {
         ctx.db.db
           .prepare('UPDATE users SET last_weekly_at = ?, wager_req_cents = wager_req_cents + ? WHERE user_id = ?')
@@ -121,7 +122,7 @@ export const monthlyCommand: CommandModule = {
         return;
       }
       const rank = ctx.db.getCurrentRank(user.wagered_cents);
-      const rewardCents = 10_00 + (rank ? Math.floor(rank.bonusCents * 0.4) : 0);
+      const rewardCents = 2_000 + (rank ? Math.floor(rank.bonusCents * 0.4) : 0);
       const newBal = ctx.db.transaction(() => {
         ctx.db.db
           .prepare('UPDATE users SET last_monthly_at = ?, wager_req_cents = wager_req_cents + ? WHERE user_id = ?')
@@ -231,7 +232,7 @@ export const rainCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('rain')
     .setDescription('Drop chip rain in chat for active members to grab')
-    .addNumberOption((opt) => opt.setName('amount').setDescription('Total USD pot').setRequired(true).setMinValue(1)),
+    .addNumberOption((opt) => opt.setName('amount').setDescription('Total Chips pot').setRequired(true).setMinValue(1)),
   async execute(interaction, ctx) {
     const amountCents = parseAmountCents(interaction.options.getNumber('amount', true));
     if (!amountCents) {
@@ -300,48 +301,124 @@ export const rainCommand: CommandModule = {
   },
 };
 
+type LeaderboardPeriod = 'daily' | 'weekly' | 'monthly';
+
+function getPeriodWindow(period: LeaderboardPeriod): { sinceMs: number; resetUnixSec: number; dateLabel: string } {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth();
+  const d = now.getUTCDate();
+  const dateLabel = now.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+  if (period === 'daily') {
+    const start = Date.UTC(y, m, d, 0, 0, 0, 0);
+    const reset = start + 24 * 60 * 60 * 1000;
+    return { sinceMs: start, resetUnixSec: Math.floor(reset / 1000), dateLabel };
+  }
+  if (period === 'weekly') {
+    const dayOfWeek = now.getUTCDay(); // 0=Sun..6=Sat
+    const diffToMonday = (dayOfWeek + 6) % 7;
+    const start = Date.UTC(y, m, d - diffToMonday, 0, 0, 0, 0);
+    const reset = start + 7 * 24 * 60 * 60 * 1000;
+    return { sinceMs: start, resetUnixSec: Math.floor(reset / 1000), dateLabel };
+  }
+  const start = Date.UTC(y, m, 1, 0, 0, 0, 0);
+  const reset = Date.UTC(y, m + 1, 1, 0, 0, 0, 0);
+  return { sinceMs: start, resetUnixSec: Math.floor(reset / 1000), dateLabel };
+}
+
+async function fetchUserAvatarUri(ctx: BotContext, userId: string): Promise<string | null> {
+  try {
+    const u = ctx.client.users.cache.get(userId) ?? (await ctx.client.users.fetch(userId).catch(() => null));
+    if (!u) return null;
+    const url = u.displayAvatarURL({ extension: 'png', size: 128 });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return `data:image/png;base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+async function buildLeaderboardPayload(ctx: BotContext, period: LeaderboardPeriod) {
+  const { sinceMs, resetUnixSec, dateLabel } = getPeriodWindow(period);
+  const rawRows = ctx.db.getTopWagerersSince(sinceMs, 10);
+
+  const enriched: LeaderboardRowInput[] = await Promise.all(
+    rawRows.map(async (r) => ({
+      userId: r.user_id,
+      username: r.username,
+      wageredCents: r.wagered_cents,
+      avatarDataUri: await fetchUserAvatarUri(ctx, r.user_id),
+    })),
+  );
+
+  const png = renderLeaderboardImage({ period, rows: enriched, dateLabel });
+  const attachment = new AttachmentBuilder(png, { name: `leaderboard_${period}.png` });
+  const embed = new EmbedBuilder()
+    .setColor(0xa855f7)
+    .setTitle('ℹ️ Leaderboard')
+    .setDescription(`Showing top 10 wagerers. Resets <t:${resetUnixSec}:R>.`)
+    .setImage(`attachment://leaderboard_${period}.png`)
+    .setFooter({ text: 'HOKAS BET' });
+
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId('lb_daily')
+      .setLabel('Daily')
+      .setStyle(period === 'daily' ? ButtonStyle.Success : ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('lb_weekly')
+      .setLabel('Weekly')
+      .setStyle(period === 'weekly' ? ButtonStyle.Success : ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('lb_monthly')
+      .setLabel('Monthly')
+      .setStyle(period === 'monthly' ? ButtonStyle.Success : ButtonStyle.Primary),
+  );
+
+  return { embeds: [embed], files: [attachment], components: [row] };
+}
+
 export const leaderboardCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('leaderboard')
-    .setDescription('Top players by wagered volume, balance, or net profit')
+    .setDescription('Top 10 wagerers leaderboard (Daily, Weekly & Monthly)')
     .addStringOption((opt) =>
       opt
-        .setName('metric')
-        .setDescription('Ranking metric')
+        .setName('timeframe')
+        .setDescription('Leaderboard timeframe')
         .addChoices(
-          { name: 'Total Wagered', value: 'wagered' },
-          { name: 'Chip Balance', value: 'balance' },
-          { name: 'Net Profit', value: 'profit' },
+          { name: 'Daily', value: 'daily' },
+          { name: 'Weekly', value: 'weekly' },
+          { name: 'Monthly', value: 'monthly' },
         ),
     ),
   async execute(interaction, ctx) {
-    const metric = interaction.options.getString('metric') ?? 'wagered';
-    const orderCol =
-      metric === 'balance'
-        ? 'balance_cents DESC'
-        : metric === 'profit'
-          ? '(won_cents - wagered_cents) DESC'
-          : 'wagered_cents DESC';
+    await interaction.deferReply();
+    const rawTf = (interaction.options.getString('timeframe') ?? 'daily').toLowerCase();
+    const initialPeriod: LeaderboardPeriod =
+      rawTf === 'weekly' || rawTf === 'w' ? 'weekly' : rawTf === 'monthly' || rawTf === 'm' ? 'monthly' : 'daily';
 
-    const rows = ctx.db.db
-      .prepare(`SELECT user_id, username, balance_cents, wagered_cents, won_cents FROM users ORDER BY ${orderCol} LIMIT 10`)
-      .all() as Array<{ user_id: string; username: string; balance_cents: number; wagered_cents: number; won_cents: number }>;
+    const payload = await buildLeaderboardPayload(ctx, initialPeriod);
+    const msg = await interaction.editReply(payload);
 
-    const lines = rows.map((r, i) => {
-      const val =
-        metric === 'balance'
-          ? formatMoney(r.balance_cents)
-          : metric === 'profit'
-            ? formatMoney(r.won_cents - r.wagered_cents)
-            : formatMoney(r.wagered_cents);
-      return `**#${i + 1}** <@${r.user_id}> — **${val}**`;
+    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 120_000 });
+    collector.on('collect', async (btn) => {
+      const nextPeriod: LeaderboardPeriod =
+        btn.customId === 'lb_weekly' ? 'weekly' : btn.customId === 'lb_monthly' ? 'monthly' : 'daily';
+      await btn.deferUpdate();
+      const nextPayload = await buildLeaderboardPayload(ctx, nextPeriod);
+      await msg.edit(nextPayload);
     });
 
-    const embed = new EmbedBuilder()
-      .setColor(0xfbbf24)
-      .setTitle(`Leaderboard • ${metric.toUpperCase()}`)
-      .setDescription(lines.join('\n') || 'No players yet.');
-    await interaction.reply({ embeds: [embed] });
+    collector.on('end', async () => {
+      await msg.edit({ components: [] }).catch(() => {});
+    });
   },
 };
 

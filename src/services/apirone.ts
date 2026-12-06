@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { COIN_CATALOG, config } from '../config.js';
+import { chipsToUsd, COIN_CATALOG, config } from '../config.js';
 import type { CasinoDatabase, DepositRecord } from '../db/database.js';
 
 export interface HouseCoinBalance {
@@ -124,7 +124,7 @@ export class ApironeService {
 
     const prices = await this.getPricesUsd();
     const price = prices[coin] ?? 1;
-    const usdAmount = amountCents / 100;
+    const usdAmount = chipsToUsd(amountCents);
     const humanCrypto = usdAmount / price;
     const cryptoFormatted = humanCrypto.toFixed(Math.min(meta.decimals, 6));
 
@@ -332,7 +332,7 @@ export class ApironeService {
   public async sendWithdrawal(coin: string, address: string, amountCents: number, db?: CasinoDatabase): Promise<TransferResult> {
     const prices = await this.getPricesUsd();
     const price = prices[coin] ?? 1;
-    const humanCrypto = amountCents / 100 / price;
+    const humanCrypto = chipsToUsd(amountCents) / price;
 
     if (config.apironeSandbox || !config.apironeAccountId || !config.apironeTransferKey) {
       const base = SANDBOX_BALANCES[coin] ?? 0;
@@ -416,7 +416,7 @@ export class ApironeService {
   }
 
   public creditSandboxBalance(coin: string, amountCents: number, priceUsd: number): void {
-    SANDBOX_BALANCES[coin] = (SANDBOX_BALANCES[coin] ?? 0) + amountCents / 100 / priceUsd;
+    SANDBOX_BALANCES[coin] = (SANDBOX_BALANCES[coin] ?? 0) + chipsToUsd(amountCents) / priceUsd;
   }
 
   private mockAddressForCoin(coin: string, seed: string): string {

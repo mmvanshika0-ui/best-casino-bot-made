@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { config, RANK_TIERS, type RankTier } from '../config.js';
+import { config, formatChips, RANK_TIERS, type RankTier } from '../config.js';
 
 export interface UserRecord {
   user_id: string;
@@ -525,7 +525,7 @@ export class CasinoDatabase {
     return this.transaction(() => {
       const user = this.getOrCreateUser(userId);
       if (user.wagered_cents < tier.wagerRequiredCents) {
-        throw new Error(`You need to wager ${tier.wagerRequiredCents / 100} USD to unlock ${tier.name}.`);
+        throw new Error(`You need to wager ${formatChips(tier.wagerRequiredCents)} to unlock ${tier.name}.`);
       }
       const claimed = this.getClaimedRankIds(user);
       if (claimed.includes(tier.id)) {
@@ -623,5 +623,24 @@ export class CasinoDatabase {
       )
       .get(since) as { total: number };
     return row.total;
+  }
+
+  public getTopWagerersSince(
+    sinceMs: number,
+    limit = 10,
+  ): Array<{ user_id: string; username: string; wagered_cents: number }> {
+    return this.db
+      .prepare(
+        `SELECT b.user_id AS user_id,
+                COALESCE(NULLIF(u.username, ''), b.user_id) AS username,
+                COALESCE(SUM(b.bet_cents), 0) AS wagered_cents
+         FROM bets b
+         LEFT JOIN users u ON u.user_id = b.user_id
+         WHERE b.created_at >= ?
+         GROUP BY b.user_id
+         ORDER BY wagered_cents DESC
+         LIMIT ?`,
+      )
+      .all(sinceMs, limit) as Array<{ user_id: string; username: string; wagered_cents: number }>;
   }
 }
