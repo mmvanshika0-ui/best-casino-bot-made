@@ -96,6 +96,22 @@ test('Database atomic bets, rank progression, leaderboard, and idempotent deposi
   });
 
   // Wagered 20,000 Chips ($100) -> Bronze tier unlocked and claimable
+  // Check 1% rakeback accrual (including small-bet micro accumulator)
+  assert.equal(placed.user.rakeback_cents, 200);
+  const smallBetUser = '100000000000000099';
+  db.adjustBalance(smallBetUser, 1_000, 'admin_give', 'Rakeback small bet seed');
+  for (let i = 0; i < 10; i++) {
+    db.placeBetAtomic(smallBetUser, 'SmallTester', 10);
+  }
+  assert.equal(db.getOrCreateUser(smallBetUser).rakeback_cents, 1);
+
+  // Private thread DB registration & lookup
+  db.registerPrivateThread('thread_999', smallBetUser, 'guild_1');
+  assert.equal(db.getPrivateThreadOwner('thread_999'), smallBetUser);
+  assert.equal(db.getLatestPrivateThreadForUser(smallBetUser, 'guild_1'), 'thread_999');
+  db.deletePrivateThreadRecord('thread_999');
+  assert.equal(db.getPrivateThreadOwner('thread_999'), null);
+
   assert.equal(settled.newBalanceCents, 59_200);
   assert.equal(settled.newlyEligibleRanks.length, 1);
   assert.equal(settled.newlyEligibleRanks[0].id, 'bronze');
@@ -413,5 +429,8 @@ test('Slash command registry and prefix aliases are valid', () => {
   for (const [alias, target] of Object.entries(COMMAND_ALIASES)) {
     assert.ok(names.has(target), `Prefix alias .${alias} points to unknown command ${target}`);
   }
+  assert.equal(COMMAND_ALIASES.tower, 'towers');
+  assert.equal(COMMAND_ALIASES.thread, undefined);
+  assert.ok(names.has('thread'));
   assert.ok(names.size >= 30, `Expected >= 30 commands, got ${names.size}`);
 });

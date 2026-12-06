@@ -135,20 +135,46 @@ export const monthlyCommand: CommandModule = {
 };
 
 export const rakebackCommand: CommandModule = {
-  data: new SlashCommandBuilder().setName('rakeback').setDescription('Claim your accumulated wager rakeback'),
+  data: new SlashCommandBuilder().setName('rakeback').setDescription('Claim your accumulated wager rakeback (1% of every bet, min 1 Chip)'),
   async execute(interaction, ctx) {
     await ctx.db.withUserLock(interaction.user.id, async () => {
       const user = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
+      const rank = ctx.db.getCurrentRank(user.wagered_cents);
+      const ratePct = (Math.max(100, rank ? rank.rakebackBps : 100) / 100).toFixed(2);
+      const pendingFrac = ((user.rakeback_micro ?? 0) / 10000).toFixed(2);
+
       if (user.rakeback_cents < 1) {
-        await interaction.reply({ content: 'No rakeback available to claim yet. Place bets to earn rakeback!', ephemeral: true });
+        const embed = new EmbedBuilder()
+          .setColor(0xa855f7)
+          .setTitle('💎 Rakeback Status')
+          .setDescription(
+            [
+              `Minimum rakeback claim is **1 Chip**.`,
+              `**Your Rate:** \`${ratePct}%\` of every bet`,
+              `**Pending Progress:** \`${pendingFrac} / 1.00 Chips\``,
+              'Keep playing any casino game to reach **1 Chip**!',
+            ].join('\n'),
+          );
+        await interaction.reply({ embeds: [embed], ephemeral: true });
         return;
       }
+
       const amount = user.rakeback_cents;
       const newBal = ctx.db.transaction(() => {
         ctx.db.db.prepare('UPDATE users SET rakeback_cents = 0 WHERE user_id = ?').run(interaction.user.id);
         return ctx.db.adjustBalance(interaction.user.id, amount, 'rakeback', 'Rakeback Claim');
       });
-      await interaction.reply(`Claimed **${formatMoney(amount)}** in rakeback! Balance: **${formatMoney(newBal)}**.`);
+      const embed = new EmbedBuilder()
+        .setColor(0x22c55e)
+        .setTitle('💎 Rakeback Claimed!')
+        .setDescription(
+          [
+            `Claimed **${formatMoney(amount)}** in rakeback (**${ratePct}%** wager back)!`,
+            `**New Balance:** ${formatMoney(newBal)}`,
+            `**Remaining Fractional Progress:** \`${pendingFrac} Chips\``,
+          ].join('\n'),
+        );
+      await interaction.reply({ embeds: [embed] });
     });
   },
 };

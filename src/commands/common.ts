@@ -1,17 +1,26 @@
 import {
   ActionRowBuilder,
   ButtonBuilder,
+  ButtonInteraction,
   ButtonStyle,
+  ChannelType,
   ComponentType,
   EmbedBuilder,
+  ModalBuilder,
+  PermissionFlagsBits,
   SlashCommandBuilder,
   StringSelectMenuBuilder,
+  TextChannel,
+  TextInputBuilder,
+  TextInputStyle,
+  ThreadAutoArchiveDuration,
+  ThreadChannel,
   type InteractionEditReplyOptions,
 } from 'discord.js';
 import { chipsToUsd, config, formatMoney, formatUsd } from '../config.js';
 import type { BetRecord } from '../db/database.js';
 import { deriveFloat } from '../services/fairness.js';
-import type { CommandModule } from '../types.js';
+import type { BotContext, CommandModule } from '../types.js';
 import { decorateEmbedPayload } from '../utils/embedDecorator.js';
 
 interface HelpPage {
@@ -460,7 +469,7 @@ export const gamesCommand: CommandModule = {
           '• **Mines** — `.mines <bet> [mines]` / `/mines` (20-button grid with gems & multipliers)',
           '• **Keno** — `.keno <bet>` / `/keno` (Interactive 1–20 board with Gold Brick & blackout reveal GIF)',
           '• **Hi-Lo** — `.hilo <bet>` / `/hilo` (Guess Higher/Lower card streak)',
-          '• **Dragon Towers** — `.towers <bet> [easy|medium]` / `/towers` (8 floors, Green Diamonds & Bombs)',
+          '• **Dragon Towers** — `.tower <bet> [easy|medium|hard]` / `/towers` (8 floors, 3 difficulty buttons, Green Diamonds & Bombs)',
           '',
           '**⚡ Instant Provably Fair Games**',
           '• **Coinflip** — `.cf <bet> [h|t]` / `/coinflip` (Custom Heads/Tails picker, 1.96x)',
@@ -469,9 +478,10 @@ export const gamesCommand: CommandModule = {
           '• **Limbo** — `.limbo <bet> <target>` / `/limbo` (Target multiplier up to 50x)',
           '• **Rock Paper Scissors** — `.rps <bet> <rock|paper|scissors>` / `/rps` (1.96x)',
           '',
-          '**⚔️ Multiplayer & Community**',
+          '**⚔️ Multiplayer & Private Rooms**',
           '• **PvP Duel** — `.duel <@user> <bet> [coinflip|dice]` / `/duel` (Winner-take-all PvP)',
           '• **Jackpot Pot** — `.jackpot [bet]` / `/jackpot` (Community raffle pool)',
+          '• **Private Room** — `.thread` / `/thread` (Play privately, add/remove friends & delete thread)',
         ].join('\n'),
       )
       .setFooter({ text: 'HOKAS BET • All bets in Chips ($0.01 = 2 Chips)' });
@@ -480,9 +490,255 @@ export const gamesCommand: CommandModule = {
   },
 };
 
+function buildThreadPanel(ownerId: string) {
+  const embed = new EmbedBuilder()
+    .setColor(0xa855f7)
+    .setTitle('🔒 Private Casino Thread')
+    .setDescription(
+      [
+        `Owner: <@${ownerId}>`,
+        'Play any HOKAS BET game privately in this room!',
+        '',
+        '• Use the buttons below (or `.thread add @friend`, `.thread remove @friend`, `.thread delete`) to manage access.',
+      ].join('\n'),
+    );
+
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId(`thread_add:${ownerId}`).setLabel('➕ Add Friend').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`thread_rem:${ownerId}`).setLabel('➖ Remove Friend').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`thread_del:${ownerId}`).setLabel('🗑️ Delete Thread').setStyle(ButtonStyle.Danger),
+  );
+
+  return decorateEmbedPayload({ embeds: [embed], components: [row] });
+}
+
+async function resolveThreadMemberId(thread: ThreadChannel, rawInput: string): Promise<string | null> {
+  const cleaned = rawInput.trim();
+  const idMatch = cleaned.match(/^<@!?(\d+)>$/) ?? cleaned.match(/^(\d{16,22})$/);
+  if (idMatch) return idMatch[1];
+
+  const query = cleaned.replace(/^@/, '');
+  if (!query) return null;
+  try {
+    const members = await thread.guild.members.fetch({ query, limit: 1 });
+    return members.first()?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleThreadButtonInteraction(interaction: ButtonInteraction, ctx: BotContext): Promise<void> {
+  const [action, embeddedOwnerId] = interaction.customId.split(':');
+  const channel = interaction.channel;
+  if (!channel || !channel.isThread()) {
+    await interaction.reply({ content: 'This button only works inside a casino thread.', ephemeral: true });
+    return;
+  }
+
+  const dbOwnerId = ctx.db.getPrivateThreadOwner(channel.id);
+  const ownerId = dbOwnerId ?? embeddedOwnerId;
+  const isOwner = interaction.user.id === ownerId;
+  const isAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.ManageThreads) ?? false;
+
+  if (!isOwner && !isAdmin) {
+    await interaction.reply({ content: `Only the thread owner (<@${ownerId}>) can manage this room.`, ephemeral: true });
+    return;
+  }
+
+  if (action === 'thread_del') {
+    ctx.db.deletePrivateThreadRecord(channel.id);
+    await interaction.reply({ content: 'Deleting private casino thread...', ephemeral: true });
+    await channel.delete('Closed by private casino thread owner').catch(() => {});
+    return;
+  }
+
+  const isAdd = action === 'thread_add';
+  const modalId = `thread_modal_${isAdd ? 'add' : 'rem'}_${interaction.id}`;
+  const modal = new ModalBuilder()
+    .setCustomId(modalId)
+    .setTitle(isAdd ? 'Add Friend to Private Thread' : 'Remove Friend from Thread');
+  const input = new TextInputBuilder()
+    .setCustomId('target_user')
+    .setLabel('Friend Username or Discord User ID')
+    .setPlaceholder('e.g. @username or 123456789012345678')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true);
+  modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+  await interaction.showModal(modal);
+
+  try {
+    const submit = await interaction.awaitModalSubmit({
+      time: 60_000,
+      filter: (m) => m.customId === modalId && m.user.id === interaction.user.id,
+    });
+    const raw = submit.fields.getTextInputValue('target_user');
+    const targetId = await resolveThreadMemberId(channel, raw);
+    if (!targetId) {
+      await submit.reply({
+        content: `Could not find server member matching \`${raw}\`. Try pasting their Discord User ID or username.`,
+        ephemeral: true,
+      });
+      return;
+    }
+
+    if (isAdd) {
+      await channel.members.add(targetId);
+      await submit.reply({ content: `✅ Added <@${targetId}> to this private thread!` });
+    } else {
+      if (targetId === ownerId || targetId === ctx.client.user?.id) {
+        await submit.reply({ content: 'Cannot remove the thread owner or bot.', ephemeral: true });
+        return;
+      }
+      await channel.members.remove(targetId);
+      await submit.reply({ content: `🚫 Removed <@${targetId}> from this private thread.` });
+    }
+  } catch {
+    // Modal timed out or closed
+  }
+}
+
+export const threadCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('thread')
+    .setDescription('Create and manage a private casino thread to play alone or with friends')
+    .addSubcommand((sub) => sub.setName('create').setDescription('Create a new private casino thread'))
+    .addSubcommand((sub) =>
+      sub
+        .setName('add')
+        .setDescription('Add a friend to your private casino thread')
+        .addUserOption((o) => o.setName('user').setDescription('Friend to invite').setRequired(true)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('remove')
+        .setDescription('Remove a friend from your private casino thread')
+        .addUserOption((o) => o.setName('user').setDescription('User to remove').setRequired(true)),
+    )
+    .addSubcommand((sub) => sub.setName('delete').setDescription('Delete your private casino thread')),
+  async execute(interaction, ctx) {
+    if (!interaction.guild || !interaction.channel) {
+      await interaction.reply({ content: 'Private threads can only be created inside a server channel.', ephemeral: true });
+      return;
+    }
+
+    let sub = 'create';
+    try {
+      sub = interaction.options.getSubcommand() || 'create';
+    } catch {
+      sub = 'create';
+    }
+
+    if (sub === 'create') {
+      if (interaction.channel.isThread() || !(interaction.channel instanceof TextChannel)) {
+        await interaction.reply({
+          content: 'Please run `.thread` inside a normal server text channel (not inside an existing thread).',
+          ephemeral: true,
+        });
+        return;
+      }
+
+      await interaction.deferReply();
+      const safeName = interaction.user.username.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'vip';
+      let thread: ThreadChannel;
+      try {
+        thread = await interaction.channel.threads.create({
+          name: `🎰-${safeName}-casino`,
+          autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
+          type: ChannelType.PrivateThread,
+          invitable: false,
+          reason: `Private casino room for ${interaction.user.username}`,
+        });
+      } catch (err) {
+        await interaction.editReply({
+          content: `Could not create a private thread. Ensure the bot has **Create Private Threads**, **Manage Threads**, and **Send Messages in Threads** permissions (${err instanceof Error ? err.message : 'missing permissions'}).`,
+        });
+        return;
+      }
+
+      await thread.members.add(interaction.user.id).catch(() => {});
+      ctx.db.registerPrivateThread(thread.id, interaction.user.id, interaction.guild.id);
+      await thread.send(buildThreadPanel(interaction.user.id) as any);
+
+      const jumpRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setLabel('🚪 Open Private Thread').setStyle(ButtonStyle.Link).setURL(thread.url),
+      );
+      const createdEmbed = new EmbedBuilder()
+        .setColor(0x22c55e)
+        .setTitle('🔒 Private Casino Thread Created')
+        .setDescription(
+          `<@${interaction.user.id}>, your private room <#${thread.id}> is ready!\nClick below to enter and invite friends or play privately.`,
+        );
+      await interaction.editReply({ embeds: [createdEmbed], components: [jumpRow] });
+      return;
+    }
+
+    // Subcommands `add`, `remove`, `delete`
+    let targetThread: ThreadChannel | null = null;
+    if (interaction.channel.isThread()) {
+      targetThread = interaction.channel;
+    } else {
+      const latestId = ctx.db.getLatestPrivateThreadForUser(interaction.user.id, interaction.guild.id);
+      if (latestId) {
+        const fetched = await interaction.guild.channels.fetch(latestId).catch(() => null);
+        if (fetched && fetched.isThread()) targetThread = fetched;
+      }
+    }
+
+    if (!targetThread) {
+      await interaction.reply({ content: 'No active private casino thread found. Create one with `.thread`!', ephemeral: true });
+      return;
+    }
+
+    const ownerId = ctx.db.getPrivateThreadOwner(targetThread.id);
+    const isAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.ManageThreads) ?? false;
+    if (ownerId && ownerId !== interaction.user.id && !isAdmin) {
+      await interaction.reply({ content: `Only <@${ownerId}> can manage this private thread.`, ephemeral: true });
+      return;
+    }
+
+    if (sub === 'delete') {
+      ctx.db.deletePrivateThreadRecord(targetThread.id);
+      await interaction.reply({ content: 'Deleting private casino thread...', ephemeral: true }).catch(() => {});
+      await targetThread.delete('Closed via /thread delete').catch(() => {});
+      return;
+    }
+
+    const target = interaction.options.getUser('user', true);
+    if (sub === 'add') {
+      await targetThread.members.add(target.id);
+      await interaction.reply({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0x22c55e)
+            .setTitle('➕ Friend Added')
+            .setDescription(`Added <@${target.id}> to <#${targetThread.id}>!`),
+        ],
+      });
+      return;
+    }
+
+    if (sub === 'remove') {
+      if (target.id === interaction.user.id || target.id === ctx.client.user?.id) {
+        await interaction.reply({ content: 'Cannot remove yourself or the bot.', ephemeral: true });
+        return;
+      }
+      await targetThread.members.remove(target.id);
+      await interaction.reply({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xf43f5e)
+            .setTitle('➖ Friend Removed')
+            .setDescription(`Removed <@${target.id}> from <#${targetThread.id}>.`),
+        ],
+      });
+    }
+  },
+};
+
 export const commonCommands: CommandModule[] = [
   helpCommand,
   gamesCommand,
+  threadCommand,
   fairnessCommand,
   verifyCommand,
   selfExcludeCommand,

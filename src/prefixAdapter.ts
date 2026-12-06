@@ -54,6 +54,11 @@ export const COMMAND_ALIASES: Record<string, string> = {
   rules: 'tos',
   terms: 'tos',
   game: 'games',
+  tower: 'towers',
+  tw: 'towers',
+  rake: 'rakeback',
+  room: 'thread',
+  private: 'thread',
 };
 
 const COIN_SHORTCUTS: Record<string, string> = {
@@ -264,6 +269,21 @@ function parseCommandArgs(cmdName: string, args: string[], userBalanceCents: num
     case 'self-exclude':
       setNum('hours', args[0]);
       break;
+    case 'thread': {
+      const sub = (args[0] ?? 'create').toLowerCase();
+      if (sub === 'add' || sub === 'invite') {
+        out.subcommand = 'add';
+        setUser('user', args[1]);
+      } else if (sub === 'remove' || sub === 'rem' || sub === 'kick') {
+        out.subcommand = 'remove';
+        setUser('user', args[1]);
+      } else if (sub === 'delete' || sub === 'close' || sub === 'del') {
+        out.subcommand = 'delete';
+      } else {
+        out.subcommand = 'create';
+      }
+      break;
+    }
     case 'admin': {
       const sub = (args[0] ?? '').toLowerCase();
       out.subcommand = sub;
@@ -338,7 +358,8 @@ function usageHint(cmdName: string): string {
     plinko: 'Usage: `.plinko <bet> [low|medium|high] [8|12]`',
     limbo: 'Usage: `.limbo <bet> <target_multiplier>`',
     keno: 'Usage: `.keno <bet>` (e.g. `.keno 10`)',
-    towers: 'Usage: `.towers <bet> [easy|medium]`',
+    towers: 'Usage: `.tower <bet> [easy|medium|hard]` (e.g. `.tower 10`)',
+    thread: 'Usage: `.thread` | `.thread add <@user>` | `.thread remove <@user>` | `.thread delete`',
     rps: 'Usage: `.rps <bet> <rock|paper|scissors>`',
     duel: 'Usage: `.duel <@user> <bet> [coinflip|dice]`',
     promo: 'Usage: `.promo <code>`',

@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
@@ -174,6 +175,9 @@ export const adminCommand: CommandModule = {
             .setDescription('Unit for amount (default: usd)')
             .addChoices({ name: 'USD ($)', value: 'usd' }, { name: 'Crypto Units', value: 'crypto' }),
         ),
+    )
+    .addSubcommand((sub) =>
+      sub.setName('backup').setDescription('Export a JSON backup snapshot of all user balances, bets & settings'),
     ),
 
   async execute(interaction, ctx) {
@@ -516,6 +520,19 @@ export const adminCommand: CommandModule = {
           ],
           components: [],
         });
+      });
+      return;
+    }
+
+    if (sub === 'backup') {
+      const snap = ctx.db.exportBackupSnapshot();
+      const buf = Buffer.from(JSON.stringify(snap, null, 2), 'utf8');
+      const att = new AttachmentBuilder(buf, { name: `hokas-backup-${Date.now()}.json` });
+      ctx.db.logAudit(interaction.user.id, 'backup', null, 'Exported DB snapshot');
+      await interaction.reply({
+        ephemeral: true,
+        content: `Database snapshot exported (${(snap.users as unknown[]).length} users, ${snap.betsCount} total bets).`,
+        files: [att],
       });
     }
   },

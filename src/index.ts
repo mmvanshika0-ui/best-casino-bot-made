@@ -1,5 +1,6 @@
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { allCommands } from './commandRegistry.js';
+import { handleThreadButtonInteraction } from './commands/common.js';
 import { handleRankClaimButton } from './commands/rankHelper.js';
 import { handleReplayButton } from './commands/replayHelper.js';
 import { config, formatMoney } from './config.js';
@@ -115,6 +116,12 @@ async function main(): Promise<void> {
             return;
           }
           await interaction.reply({ content: dep.address });
+        } else if (
+          interaction.customId.startsWith('thread_add:') ||
+          interaction.customId.startsWith('thread_rem:') ||
+          interaction.customId.startsWith('thread_del:')
+        ) {
+          await handleThreadButtonInteraction(interaction, ctx);
         }
       }
     } catch (err) {

@@ -15,6 +15,7 @@ export interface UserRecord {
   withdrawn_cents: number;
   wager_req_cents: number;
   rakeback_cents: number;
+  rakeback_micro: number;
   client_seed: string;
   server_seed: string;
   server_seed_hash: string;
@@ -222,7 +223,20 @@ export class CasinoDatabase {
         details TEXT,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS private_threads (
+        thread_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        guild_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
+
+    try {
+      this.db.exec('ALTER TABLE users ADD COLUMN rakeback_micro INTEGER NOT NULL DEFAULT 0');
+    } catch {
+      // Column already exists on existing DBs
+    }
   }
 
   /**
@@ -447,8 +461,10 @@ export class CasinoDatabase {
       }
 
       const rank = this.getCurrentRank(user.wagered_cents + betCents);
-      const rakebackBps = rank ? rank.rakebackBps : 25; // 0.25% base rakeback
-      const earnedRakeback = Math.floor((betCents * rakebackBps) / 10000);
+      const rakebackBps = Math.max(100, rank ? rank.rakebackBps : 100); // 1% minimum of every bet
+      const totalMicro = (user.rakeback_micro ?? 0) + betCents * rakebackBps;
+      const earnedRakeback = Math.floor(totalMicro / 10000);
+      const nextMicro = totalMicro % 10000;
       const nextNonce = user.nonce + 1;
       const nextWagerReq = Math.max(0, user.wager_req_cents - betCents);
 
@@ -459,10 +475,11 @@ export class CasinoDatabase {
                wagered_cents = wagered_cents + ?,
                wager_req_cents = ?,
                rakeback_cents = rakeback_cents + ?,
+               rakeback_micro = ?,
                nonce = ?
            WHERE user_id = ?`,
         )
-        .run(betCents, betCents, nextWagerReq, earnedRakeback, nextNonce, userId);
+        .run(betCents, betCents, nextWagerReq, earnedRakeback, nextMicro, nextNonce, userId);
 
       // Referral commission: 0.15% of wager to referrer
       if (user.referred_by) {
@@ -709,5 +726,45 @@ export class CasinoDatabase {
          LIMIT ?`,
       )
       .all(sinceMs, limit) as Array<{ user_id: string; username: string; wagered_cents: number }>;
+  }
+
+  public registerPrivateThread(threadId: string, ownerId: string, guildId: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO private_threads (thread_id, owner_id, guild_id, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET owner_id = excluded.owner_id`,
+      )
+      .run(threadId, ownerId, guildId, Date.now());
+  }
+
+  public getPrivateThreadOwner(threadId: string): string | null {
+    const row = this.db.prepare('SELECT owner_id FROM private_threads WHERE thread_id = ?').get(threadId) as
+      | { owner_id: string }
+      | undefined;
+    return row ? row.owner_id : null;
+  }
+
+  public getLatestPrivateThreadForUser(ownerId: string, guildId: string): string | null {
+    const row = this.db
+      .prepare('SELECT thread_id FROM private_threads WHERE owner_id = ? AND guild_id = ? ORDER BY created_at DESC LIMIT 1')
+      .get(ownerId, guildId) as { thread_id: string } | undefined;
+    return row ? row.thread_id : null;
+  }
+
+  public deletePrivateThreadRecord(threadId: string): void {
+    this.db.prepare('DELETE FROM private_threads WHERE thread_id = ?').run(threadId);
+  }
+
+  public exportBackupSnapshot(): Record<string, unknown> {
+    return {
+      exportedAt: new Date().toISOString(),
+      users: this.db.prepare('SELECT * FROM users').all(),
+      betsCount: (this.db.prepare('SELECT COUNT(*) AS cnt FROM bets').get() as { cnt: number }).cnt,
+      bets: this.db.prepare('SELECT * FROM bets ORDER BY created_at DESC LIMIT 5000').all(),
+      deposits: this.db.prepare('SELECT * FROM deposits ORDER BY created_at DESC LIMIT 1000').all(),
+      withdrawals: this.db.prepare('SELECT * FROM withdrawals ORDER BY created_at DESC LIMIT 1000').all(),
+      bot_settings: this.db.prepare('SELECT * FROM bot_settings').all(),
+    };
   }
 }

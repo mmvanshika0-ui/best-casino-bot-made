@@ -20,7 +20,7 @@ export const RANK_TIERS: RankTier[] = [
     name: 'Bronze',
     wagerRequiredCents: 20_000, // $100 (20,000 Chips)
     bonusCents: 500,
-    rakebackBps: 50, // 0.5%
+    rakebackBps: 100, // 1.0%
     color: '#CD7F32',
     accentColor: '#F59E0B',
     envRoleKey: 'RANK_ROLE_BRONZE',

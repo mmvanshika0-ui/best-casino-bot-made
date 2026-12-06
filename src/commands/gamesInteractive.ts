@@ -742,8 +742,12 @@ export const towersCommand: CommandModule = {
     .addStringOption((o) =>
       o
         .setName('difficulty')
-        .setDescription('Columns per floor')
-        .addChoices({ name: 'Easy (4 tiles)', value: 'easy' }, { name: 'Medium (3 tiles)', value: 'medium' }),
+        .setDescription('Difficulty level (leave empty to choose with buttons)')
+        .addChoices(
+          { name: 'Easy (4 tiles)', value: 'easy' },
+          { name: 'Medium (3 tiles)', value: 'medium' },
+          { name: 'Hard (2 tiles)', value: 'hard' },
+        ),
     ),
   async execute(interaction, ctx) {
     const disabled = checkGameAllowed(ctx, 'towers');
@@ -752,135 +756,228 @@ export const towersCommand: CommandModule = {
       return;
     }
     const betCents = parseAmountCents(interaction.options.getNumber('bet', true));
-    const diff = interaction.options.getString('difficulty') ?? 'medium';
-    const cols = diff === 'easy' ? 4 : 3;
-    const floors = 8;
+    const explicitDiff = interaction.options.getString('difficulty');
     const err = validateBetInput(betCents);
     if (err || !betCents) {
       await interaction.reply({ content: err ?? 'Invalid bet.', ephemeral: true });
       return;
     }
 
-    let placed!: ReturnType<typeof ctx.db.placeBetAtomic>;
-    try {
-      placed = await ctx.db.withUserLock(interaction.user.id, async () =>
-        ctx.db.placeBetAtomic(interaction.user.id, interaction.user.username, betCents),
-      );
-    } catch (e) {
-      await interaction.reply({ content: e instanceof Error ? e.message : 'Bet failed.', ephemeral: true });
+    const userRecord = ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
+    if (userRecord.balance_cents < betCents) {
+      await interaction.reply({
+        content: `Insufficient balance. Available: **${formatMoney(userRecord.balance_cents)}**.`,
+        ephemeral: true,
+      });
       return;
     }
 
-    const bombsPerFloor = Array.from({ length: floors }, (_, f) =>
-      Math.floor(deriveFloat(placed.serverSeed, placed.clientSeed, placed.nonce, f) * cols),
-    );
-    const picks: number[] = [];
-    let currentFloor = 0;
+    const startTowersGame = async (
+      diff: 'easy' | 'medium' | 'hard',
+      existingMsg?: any,
+    ) => {
+      const cols = diff === 'easy' ? 4 : diff === 'hard' ? 2 : 3;
+      const floors = 8;
 
-    const floorMult = (floorCount: number) =>
-      floorCount === 0 ? 1 : Number((0.97 * Math.pow(cols / (cols - 1), floorCount)).toFixed(2));
-
-    const buildRow = () => {
-      const mult = floorMult(currentFloor);
-      const row = new ActionRowBuilder<ButtonBuilder>();
-      for (let c = 0; c < cols; c++) {
-        row.addComponents(new ButtonBuilder().setCustomId(`tw_c_${c}`).setLabel(`Tile ${c + 1}`).setStyle(ButtonStyle.Primary));
+      let placed!: ReturnType<typeof ctx.db.placeBetAtomic>;
+      try {
+        placed = await ctx.db.withUserLock(interaction.user.id, async () =>
+          ctx.db.placeBetAtomic(interaction.user.id, interaction.user.username, betCents),
+        );
+      } catch (e) {
+        const msgText = e instanceof Error ? e.message : 'Bet failed.';
+        if (existingMsg && 'edit' in existingMsg) {
+          await existingMsg.edit({ content: msgText, embeds: [], files: [], components: [] });
+        } else {
+          await interaction.reply({ content: msgText, ephemeral: true });
+        }
+        return;
       }
-      row.addComponents(
-        new ButtonBuilder()
-          .setCustomId('tw_cash')
-          .setLabel(`Cash Out (${formatMoney(Math.floor(betCents * mult))})`)
-          .setStyle(ButtonStyle.Success)
-          .setDisabled(currentFloor === 0),
-      );
-      return [row];
-    };
 
-    const makePayload = (busted: boolean, finished: boolean) => {
-      const mult = busted ? 0 : floorMult(currentFloor);
-      const payout = busted ? 0 : Math.floor(betCents * mult);
-      const png = renderTowersImage({
-        floors,
-        cols,
-        bombsPerFloor,
-        picks,
-        currentFloor,
-        busted,
-        finished,
-        betCents,
-        multiplier: mult,
-        payoutCents: payout,
-      });
-      return {
-        embeds: [new EmbedBuilder().setColor(busted ? 0xf43f5e : finished ? 0x22c55e : 0x38bdf8).setTitle('Dragon Towers').setImage('attachment://towers.png')],
-        files: [new AttachmentBuilder(png, { name: 'towers.png' })],
+      const bombsPerFloor = Array.from({ length: floors }, (_, f) =>
+        Math.floor(deriveFloat(placed.serverSeed, placed.clientSeed, placed.nonce, f) * cols),
+      );
+      const picks: number[] = [];
+      let currentFloor = 0;
+
+      const floorMult = (floorCount: number) =>
+        floorCount === 0 ? 1 : Number((0.97 * Math.pow(cols / (cols - 1), floorCount)).toFixed(2));
+
+      const buildRow = () => {
+        const mult = floorMult(currentFloor);
+        const row = new ActionRowBuilder<ButtonBuilder>();
+        for (let c = 0; c < cols; c++) {
+          row.addComponents(new ButtonBuilder().setCustomId(`tw_c_${c}`).setLabel(`Tile ${c + 1}`).setStyle(ButtonStyle.Primary));
+        }
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId('tw_cash')
+            .setLabel(`Cash Out (${formatMoney(Math.floor(betCents * mult))})`)
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(currentFloor === 0),
+        );
+        return [row];
       };
-    };
 
-    const msg = await interaction.reply({ ...makePayload(false, false), components: buildRow(), fetchReply: true });
-    scheduleAutoDelete(msg);
-    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
-
-    const endTowers = async (busted: boolean) => {
-      collector.stop('done');
-      const mult = busted ? 0 : floorMult(currentFloor);
-      const payoutCents = busted ? 0 : Math.floor(betCents * mult);
-      const settled = await ctx.db.withUserLock(interaction.user.id, async () =>
-        ctx.db.settleBetAtomic({
-          userId: interaction.user.id,
-          game: 'towers',
+      const makePayload = (busted: boolean, finished: boolean) => {
+        const mult = busted ? 0 : floorMult(currentFloor);
+        const payout = busted ? 0 : Math.floor(betCents * mult);
+        const png = renderTowersImage({
+          floors,
+          cols,
+          bombsPerFloor,
+          picks,
+          currentFloor,
+          busted,
+          finished,
           betCents,
-          payoutCents,
           multiplier: mult,
-          outcome: payoutCents > 0 ? 'win' : 'loss',
-          clientSeed: placed.clientSeed,
-          serverSeed: placed.serverSeed,
-          serverSeedHash: placed.serverSeedHash,
-          nonce: placed.nonce,
-          details: { bombsPerFloor, picks },
-        }),
-      );
-      const payload = makePayload(busted, true);
-      payload.embeds[0].setDescription(
-        `${busted ? `Hit a bomb on Floor ${currentFloor + 1}!` : `Climbed to **${mult.toFixed(2)}x** for **${formatMoney(payoutCents)}**!`}\nBalance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
-      );
-      await msg.edit({
-        ...payload,
-        components: getEndGameComponents(settled.newlyEligibleRanks, {
-          userId: interaction.user.id,
-          game: 'towers',
-          betCents,
-          params: { difficulty: diff },
-        }),
+          payoutCents: payout,
+        });
+        return {
+          embeds: [
+            new EmbedBuilder()
+              .setColor(busted ? 0xf43f5e : finished ? 0x22c55e : 0xa855f7)
+              .setTitle(`Dragon Towers • ${diff.toUpperCase()}`)
+              .setImage('attachment://towers.png'),
+          ],
+          files: [new AttachmentBuilder(png, { name: 'towers.png' })],
+        };
+      };
+
+      let msg: any;
+      if (existingMsg && 'edit' in existingMsg) {
+        msg = await existingMsg.edit(decorateEmbedPayload({ ...makePayload(false, false), components: buildRow() }));
+      } else {
+        msg = await interaction.reply({ ...makePayload(false, false), components: buildRow(), fetchReply: true });
+        scheduleAutoDelete(msg);
+      }
+
+      const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
+
+      const endTowers = async (busted: boolean) => {
+        collector.stop('done');
+        const mult = busted ? 0 : floorMult(currentFloor);
+        const payoutCents = busted ? 0 : Math.floor(betCents * mult);
+        const settled = await ctx.db.withUserLock(interaction.user.id, async () =>
+          ctx.db.settleBetAtomic({
+            userId: interaction.user.id,
+            game: 'towers',
+            betCents,
+            payoutCents,
+            multiplier: mult,
+            outcome: payoutCents > 0 ? 'win' : 'loss',
+            clientSeed: placed.clientSeed,
+            serverSeed: placed.serverSeed,
+            serverSeedHash: placed.serverSeedHash,
+            nonce: placed.nonce,
+            details: { bombsPerFloor, picks, difficulty: diff },
+          }),
+        );
+        const payload = makePayload(busted, true);
+        payload.embeds[0].setDescription(
+          `${busted ? `Hit a bomb on Floor ${currentFloor + 1}!` : `Climbed to **${mult.toFixed(2)}x** for **${formatMoney(payoutCents)}**!`}\nBalance: **${formatMoney(settled.newBalanceCents)}** • Bet ID: \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
+        );
+        await msg.edit(
+          decorateEmbedPayload({
+            ...payload,
+            components: getEndGameComponents(settled.newlyEligibleRanks, {
+              userId: interaction.user.id,
+              game: 'towers',
+              betCents,
+              params: { difficulty: diff },
+            }),
+          }),
+        );
+      };
+
+      collector.on('collect', async (btn: any) => {
+        if (btn.user.id !== interaction.user.id) {
+          await btn.reply({ content: 'Not your Towers game.', ephemeral: true });
+          return;
+        }
+        await btn.deferUpdate();
+        if (btn.customId === 'tw_cash') {
+          await endTowers(false);
+          return;
+        }
+        const col = Number(btn.customId.split('_').pop());
+        picks[currentFloor] = col;
+        if (col === bombsPerFloor[currentFloor]) {
+          await endTowers(true);
+          return;
+        }
+        currentFloor++;
+        if (currentFloor >= floors) {
+          await endTowers(false);
+        } else {
+          await msg.edit(decorateEmbedPayload({ ...makePayload(false, false), components: buildRow() }));
+        }
+      });
+
+      collector.on('end', async (_: unknown, reason: string) => {
+        if (reason === 'time') await endTowers(currentFloor === 0);
       });
     };
 
-    collector.on('collect', async (btn) => {
+    if (explicitDiff) {
+      const normalized: 'easy' | 'medium' | 'hard' =
+        explicitDiff === 'easy' ? 'easy' : explicitDiff === 'hard' ? 'hard' : 'medium';
+      await startTowersGame(normalized);
+      return;
+    }
+
+    // Show 3-button level picker when `.tower <amount>` is run without explicit difficulty
+    const pickerEmbed = new EmbedBuilder()
+      .setColor(0xa855f7)
+      .setTitle('🗼 Dragon Towers • Choose Difficulty')
+      .setDescription(
+        [
+          `Wager: **${formatMoney(betCents)}**`,
+          'Select your risk level below to climb 8 floors:',
+          '',
+          '🟢 **Easy (4 Tiles)** — 3 safe spots per floor (`1.29x` → `9.67x`)',
+          '🟡 **Medium (3 Tiles)** — 2 safe spots per floor (`1.45x` → `24.86x`)',
+          '🔴 **Hard (2 Tiles)** — 1 safe spot per floor (`1.94x` → `248.32x`)',
+        ].join('\n'),
+      );
+
+    const pickerRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId('tw_lvl:easy').setLabel('Easy (4 Tiles)').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId('tw_lvl:medium').setLabel('Medium (3 Tiles)').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('tw_lvl:hard').setLabel('Hard (2 Tiles)').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId('tw_lvl:cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+    );
+
+    const pickerMsg = await interaction.reply({
+      embeds: [pickerEmbed],
+      components: [pickerRow],
+      fetchReply: true,
+    });
+    scheduleAutoDelete(pickerMsg);
+
+    const lvlCollector = pickerMsg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
+    lvlCollector.on('collect', async (btn) => {
       if (btn.user.id !== interaction.user.id) {
-        await btn.reply({ content: 'Not your Towers game.', ephemeral: true });
+        await btn.reply({ content: 'Start your own Towers game with `.tower <bet>`.', ephemeral: true });
         return;
       }
+      const chosen = btn.customId.split(':')[1];
+      if (chosen === 'cancel') {
+        lvlCollector.stop('cancelled');
+        await btn.update({ content: 'Towers round cancelled (no chips deducted).', embeds: [], files: [], components: [] });
+        return;
+      }
+      lvlCollector.stop('picked');
       await btn.deferUpdate();
-      if (btn.customId === 'tw_cash') {
-        await endTowers(false);
-        return;
-      }
-      const col = Number(btn.customId.split('_').pop());
-      picks[currentFloor] = col;
-      if (col === bombsPerFloor[currentFloor]) {
-        await endTowers(true);
-        return;
-      }
-      currentFloor++;
-      if (currentFloor >= floors) {
-        await endTowers(false);
-      } else {
-        await msg.edit({ ...makePayload(false, false), components: buildRow() });
-      }
+      const diff = chosen === 'easy' ? 'easy' : chosen === 'hard' ? 'hard' : 'medium';
+      await startTowersGame(diff, pickerMsg);
     });
 
-    collector.on('end', async (_, reason) => {
-      if (reason === 'time') await endTowers(currentFloor === 0);
+    lvlCollector.on('end', async (_, reason) => {
+      if (reason === 'time') {
+        await pickerMsg.edit({ components: [] }).catch(() => {});
+      }
     });
   },
 };
