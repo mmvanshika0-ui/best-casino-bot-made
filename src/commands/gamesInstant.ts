@@ -669,17 +669,17 @@ export const plinkoCommand: CommandModule = {
 export const limboCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('limbo')
-    .setDescription('Pick any target multiplier (1.10x to 1000x)')
+    .setDescription('Pick any target multiplier (1.10x to 50x)')
     .addNumberOption((o) => o.setName('bet').setDescription('Bet in Chips').setRequired(true).setMinValue(1))
     .addNumberOption((o) =>
-      o.setName('target').setDescription('Target multiplier').setRequired(true).setMinValue(1.1).setMaxValue(1000),
+      o.setName('target').setDescription('Target multiplier (1.10x to 50x)').setRequired(true).setMinValue(1.1).setMaxValue(50),
     ),
   async execute(interaction, ctx) {
     const bet = interaction.options.getNumber('bet', true);
     const target = Number(interaction.options.getNumber('target', true).toFixed(2));
     await runSimpleGame(interaction, ctx, 'limbo', bet, (betCents, seeds) => {
-      const f = Math.max(0.0001, deriveFloat(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 0));
-      const rolled = Math.min(10000, Math.max(1, Number((0.98 / f).toFixed(2))));
+      const f = Math.max(0.005, deriveFloat(seeds.serverSeed, seeds.clientSeed, seeds.nonce, 0));
+      const rolled = Math.min(50, Math.max(1, Number((0.95 / Math.pow(f, 0.78)).toFixed(2))));
       const won = rolled >= target;
       const payoutCents = won ? Math.floor(betCents * target) : 0;
       return {

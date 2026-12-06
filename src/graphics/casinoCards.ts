@@ -239,9 +239,10 @@ export async function renderDepositQrCardImage(params: {
   });
 
   const coinBadge = coinUri
-    ? `<image href="${coinUri}" x="364" y="128" width="44" height="44" preserveAspectRatio="xMidYMid meet"/>`
-    : `<circle cx="386" cy="150" r="22" fill="${params.coinColor}" fill-opacity="0.22" stroke="${params.coinColor}" stroke-width="2"/>
-       <text x="386" y="156" text-anchor="middle" fill="#FAF5FF" font-size="13" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.coinSymbol)}</text>`;
+    ? `<circle cx="326" cy="161" r="28" fill="${params.coinColor}" fill-opacity="0.16" stroke="${params.coinColor}" stroke-opacity="0.65" stroke-width="1.6"/>
+       <image href="${coinUri}" x="302" y="137" width="48" height="48" preserveAspectRatio="xMidYMid meet"/>`
+    : `<circle cx="326" cy="161" r="25" fill="${params.coinColor}" fill-opacity="0.22" stroke="${params.coinColor}" stroke-width="2"/>
+       <text x="326" y="167" text-anchor="middle" fill="#FAF5FF" font-size="14" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.coinSymbol)}</text>`;
 
   const body = `
     ${headerBar(width, `VIP DEPOSIT • ${params.coinSymbol} (${params.coinNetwork})`, `Scan QR Code or copy wallet address below`, 'AUTO-CREDIT', params.coinColor)}
@@ -252,10 +253,10 @@ export async function renderDepositQrCardImage(params: {
 
     <!-- Right Info Cards -->
     <rect x="280" y="110" width="504" height="102" rx="16" fill="#120724" stroke="${params.coinColor}" stroke-opacity="0.7" stroke-width="1.8"/>
-    <text x="304" y="140" fill="#C4B5FD" font-size="12" font-weight="800" letter-spacing="1" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">SEND EXACT AMOUNT</text>
     ${coinBadge}
-    <text x="422" y="160" fill="#FAF5FF" font-size="26" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.cryptoAmount)} ${escapeXml(params.coinSymbol)}</text>
-    <text x="422" y="188" fill="#94A3B8" font-size="14" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">≈ ${escapeXml(usdStr)} USD • ${escapeXml(params.coinNetwork)}</text>
+    <text x="372" y="138" fill="#C4B5FD" font-size="12" font-weight="800" letter-spacing="1" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">SEND EXACT AMOUNT</text>
+    <text x="372" y="170" fill="#FAF5FF" font-size="25" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(params.cryptoAmount)} ${escapeXml(params.coinSymbol)}</text>
+    <text x="372" y="196" fill="#94A3B8" font-size="13.5" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">≈ ${escapeXml(usdStr)} USD • ${escapeXml(params.coinNetwork)}</text>
 
     <rect x="280" y="226" width="504" height="96" rx="16" fill="#120724" stroke="#22C55E" stroke-opacity="0.7" stroke-width="1.8"/>
     <text x="304" y="256" fill="#C4B5FD" font-size="12" font-weight="800" letter-spacing="1" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">CHIPS CREDITED</text>
