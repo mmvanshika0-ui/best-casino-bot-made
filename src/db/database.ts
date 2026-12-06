@@ -89,6 +89,7 @@ function randomHex(bytes = 16): string {
 export class CasinoDatabase {
   public readonly db: DatabaseSync;
   private readonly userLocks = new Map<string, Promise<void>>();
+  private txDepth = 0;
 
   constructor(dbPath: string = config.dbPath) {
     if (dbPath !== ':memory:') {
@@ -248,14 +249,32 @@ export class CasinoDatabase {
   }
 
   public transaction<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+    const depth = this.txDepth;
+    const savepoint = `sp_${depth}`;
+    if (depth === 0) {
+      this.db.exec('BEGIN IMMEDIATE');
+    } else {
+      this.db.exec(`SAVEPOINT ${savepoint}`);
+    }
+    this.txDepth++;
     try {
       const result = fn();
-      this.db.exec('COMMIT');
+      if (depth === 0) {
+        this.db.exec('COMMIT');
+      } else {
+        this.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      }
       return result;
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      if (depth === 0) {
+        this.db.exec('ROLLBACK');
+      } else {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        this.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      }
       throw err;
+    } finally {
+      this.txDepth = Math.max(0, this.txDepth - 1);
     }
   }
 

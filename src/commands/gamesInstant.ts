@@ -26,6 +26,7 @@ import {
 import { deriveFloat, deriveFloats, deriveInt, fairShuffle } from '../services/fairness.js';
 import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
 import { scheduleAutoDelete } from '../utils/autoDelete.js';
+import { decorateEmbedPayload } from '../utils/embedDecorator.js';
 import { checkGameAllowed, formatRankUnlockNotice, getEndGameComponents } from './gameHelpers.js';
 
 const RED_NUMBERS = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
@@ -596,7 +597,7 @@ export const rouletteCommand: CommandModule = {
 
       if (btn.customId.startsWith('rl_pick:')) {
         selectedChoice = btn.customId.split(':')[1];
-        await btn.update(buildPadPayload(selectedChoice));
+        await btn.update(decorateEmbedPayload(buildPadPayload(selectedChoice)));
         return;
       }
 
@@ -840,7 +841,7 @@ export const kenoCommand: CommandModule = {
 
       if (btn.customId === 'keno_clear') {
         selected.clear();
-        await btn.update(buildKenoPickerPayload());
+        await btn.update(decorateEmbedPayload(buildKenoPickerPayload()));
         return;
       }
 
@@ -851,7 +852,7 @@ export const kenoCommand: CommandModule = {
           const idx = Math.floor(Math.random() * pool.length);
           selected.add(pool.splice(idx, 1)[0]);
         }
-        await btn.update(buildKenoPickerPayload());
+        await btn.update(decorateEmbedPayload(buildKenoPickerPayload()));
         return;
       }
 
@@ -866,7 +867,7 @@ export const kenoCommand: CommandModule = {
           }
           selected.add(num);
         }
-        await btn.update(buildKenoPickerPayload());
+        await btn.update(decorateEmbedPayload(buildKenoPickerPayload()));
         return;
       }
 

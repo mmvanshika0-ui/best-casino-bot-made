@@ -9,7 +9,11 @@ import { dispatchPrefixCommand } from './prefixAdapter.js';
 import { ApironeService } from './services/apirone.js';
 import { startWebhookServer } from './services/webhookServer.js';
 import type { BotContext, CommandModule } from './types.js';
-import { buildFirstTimeRegistrationPayload, decorateEmbedPayload } from './utils/embedDecorator.js';
+import {
+  buildFirstTimeRegistrationPayload,
+  decorateEmbedPayload,
+  decorateSentMessage,
+} from './utils/embedDecorator.js';
 
 async function main(): Promise<void> {
   if (!config.discordToken) {
@@ -77,9 +81,11 @@ async function main(): Promise<void> {
         const origReply = interaction.reply.bind(interaction);
         const origEditReply = interaction.editReply.bind(interaction);
         const origFollowUp = interaction.followUp.bind(interaction);
-        (interaction as any).reply = (opts: any) => origReply(decorateEmbedPayload(opts));
-        (interaction as any).editReply = (opts: any) => origEditReply(decorateEmbedPayload(opts));
-        (interaction as any).followUp = (opts: any) => origFollowUp(decorateEmbedPayload(opts));
+        (interaction as any).reply = async (opts: any) => decorateSentMessage(await origReply(decorateEmbedPayload(opts)));
+        (interaction as any).editReply = async (opts: any) =>
+          decorateSentMessage(await origEditReply(decorateEmbedPayload(opts)));
+        (interaction as any).followUp = async (opts: any) =>
+          decorateSentMessage(await origFollowUp(decorateEmbedPayload(opts)));
 
         await cmd.execute(interaction, ctx);
 

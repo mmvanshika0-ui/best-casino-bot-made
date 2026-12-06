@@ -1,4 +1,5 @@
 import {
+  EmbedBuilder,
   PermissionsBitField,
   type GuildMember,
   type InteractionReplyOptions,
@@ -7,7 +8,11 @@ import {
   type User,
 } from 'discord.js';
 import type { BotContext, CommandModule } from './types.js';
-import { buildFirstTimeRegistrationPayload, decorateEmbedPayload } from './utils/embedDecorator.js';
+import {
+  buildFirstTimeRegistrationPayload,
+  decorateEmbedPayload,
+  decorateSentMessage,
+} from './utils/embedDecorator.js';
 
 export const PREFIX = '.';
 
@@ -354,9 +359,18 @@ export async function dispatchPrefixCommand(
 
   const tokens = rawBody.split(/\s+/);
   const rawCmd = tokens[0].toLowerCase();
+  if (!/^[a-z]/i.test(rawCmd)) return;
+
   const cmdName = COMMAND_ALIASES[rawCmd] ?? rawCmd;
   const cmd = commandMap.get(cmdName);
-  if (!cmd) return;
+  if (!cmd) {
+    const wrongEmbed = new EmbedBuilder()
+      .setColor(0xf43f5e)
+      .setTitle('❌ Wrong Command')
+      .setDescription(`Unknown command \`${PREFIX}${rawCmd}\`.\nUse \`.help\` to see all available commands!`);
+    await message.reply(decorateEmbedPayload({ embeds: [wrongEmbed] }) as any).catch(() => {});
+    return;
+  }
 
   const isNewUser = !ctx.db.userExists(message.author.id);
   const user = ctx.db.getOrCreateUser(message.author.id, message.author.username);
@@ -463,25 +477,25 @@ export async function dispatchPrefixCommand(
     },
     reply: async (payload: string | InteractionReplyOptions) => {
       replied = true;
-      sentMessage = await message.reply(decorateEmbedPayload(stripEphemeral(payload)) as any);
+      sentMessage = decorateSentMessage(await message.reply(decorateEmbedPayload(stripEphemeral(payload)) as any));
       return sentMessage;
     },
     deferReply: async () => {
       deferred = true;
-      sentMessage = await message.reply('Processing...');
+      sentMessage = decorateSentMessage(await message.reply('Processing...'));
       return sentMessage;
     },
     editReply: async (payload: string | InteractionReplyOptions) => {
       const clean = decorateEmbedPayload(stripEphemeral(payload));
       if (sentMessage) {
-        return await sentMessage.edit({ content: '', ...clean } as any);
+        return decorateSentMessage(await sentMessage.edit({ content: '', ...clean } as any));
       }
       replied = true;
-      sentMessage = await message.reply(clean as any);
+      sentMessage = decorateSentMessage(await message.reply(clean as any));
       return sentMessage;
     },
     followUp: async (payload: string | InteractionReplyOptions) => {
-      return await message.reply(decorateEmbedPayload(stripEphemeral(payload)) as any);
+      return decorateSentMessage(await message.reply(decorateEmbedPayload(stripEphemeral(payload)) as any));
     },
   };
 

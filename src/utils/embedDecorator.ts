@@ -3,6 +3,7 @@ import {
   EmbedBuilder,
   type InteractionEditReplyOptions,
   type InteractionReplyOptions,
+  type Message,
 } from 'discord.js';
 import { getDividerLinePng } from '../graphics/casinoCards.js';
 
@@ -28,8 +29,10 @@ export function buildFirstTimeRegistrationPayload(): {
 }
 
 /**
- * Adds a sleek horizontal divider image (`line.png`) & HOKAS BET footer
- * on embeds that do not already render an attachment image in their image slot.
+ * Ensures EVERY embed response carries the sleek `--` divider line (`line.png`) + footer.
+ * - Text-only embeds get `image = attachment://line.png` directly inside the embed.
+ * - Embeds that already display a game/feature PNG/GIF receive a slim companion footer embed
+ *   below with `attachment://line.png` + footer (without duplicating if already present).
  */
 export function decorateEmbedPayload<T extends string | InteractionReplyOptions | InteractionEditReplyOptions>(
   payload: T,
@@ -43,41 +46,64 @@ export function decorateEmbedPayload<T extends string | InteractionReplyOptions 
     return payload;
   }
 
-  let needsLineFile = false;
-  const nextEmbeds = embeds.map((raw) => {
+  const normalized = embeds.map((raw) => {
     const isBuilder = typeof (raw as EmbedBuilder).toJSON === 'function';
-    const data = isBuilder ? { ...(raw as EmbedBuilder).toJSON() } : { ...raw };
-
-    if (!data.footer) {
-      data.footer = { text: 'HOKAS BET' };
-    }
-    if (!data.image) {
-      data.image = { url: 'attachment://line.png' };
-      needsLineFile = true;
-    }
-
-    return isBuilder ? EmbedBuilder.from(data) : data;
+    return isBuilder ? { ...(raw as EmbedBuilder).toJSON() } : { ...raw };
   });
 
-  if (!needsLineFile) {
-    return { ...payload, embeds: nextEmbeds };
+  const alreadyHasLine = normalized.some((d) => d.image?.url === 'attachment://line.png');
+  let needsLineFile = alreadyHasLine;
+
+  if (!alreadyHasLine) {
+    const first = normalized[0];
+    if (!first.image) {
+      first.image = { url: 'attachment://line.png' };
+      if (!first.footer) first.footer = { text: 'HOKAS BET' };
+      needsLineFile = true;
+    } else if (normalized.length < 10) {
+      const footerData = first.footer ? { ...first.footer } : { text: 'HOKAS BET' };
+      delete first.footer;
+      normalized.push({
+        color: first.color ?? 0xa855f7,
+        image: { url: 'attachment://line.png' },
+        footer: footerData,
+      });
+      needsLineFile = true;
+    }
   }
 
+  const finalEmbeds = normalized.map((d) => EmbedBuilder.from(d));
   const existingFiles = Array.isArray((payload as InteractionReplyOptions).files)
     ? [...((payload as InteractionReplyOptions).files ?? [])]
     : [];
-  const hasLineAlready = existingFiles.some((f) => {
-    if (!f || typeof f !== 'object') return false;
-    return 'name' in f && (f as { name?: string }).name === 'line.png';
-  });
 
-  if (!hasLineAlready) {
-    existingFiles.push(new AttachmentBuilder(getDividerLinePng(), { name: 'line.png' }));
+  if (needsLineFile) {
+    const hasLineFile = existingFiles.some((f) => {
+      if (!f || typeof f !== 'object') return false;
+      return 'name' in f && (f as { name?: string }).name === 'line.png';
+    });
+    if (!hasLineFile) {
+      existingFiles.push(new AttachmentBuilder(getDividerLinePng(), { name: 'line.png' }));
+    }
   }
 
   return {
     ...payload,
-    embeds: nextEmbeds,
-    files: existingFiles,
+    embeds: finalEmbeds,
+    ...(existingFiles.length > 0 ? { files: existingFiles } : {}),
   };
+}
+
+/**
+ * Wraps `msg.edit(...)` on a sent Discord Message so subsequent interactive edits
+ * also retain the divider line + footer automatically.
+ */
+export function decorateSentMessage<T>(msg: T): T {
+  if (!msg || typeof msg !== 'object') return msg;
+  const anyMsg = msg as any;
+  if (typeof anyMsg.edit !== 'function' || anyMsg.__hokasDecorated) return msg;
+  anyMsg.__hokasDecorated = true;
+  const origEdit = anyMsg.edit.bind(msg);
+  anyMsg.edit = (opts: any) => origEdit(decorateEmbedPayload(opts));
+  return msg;
 }

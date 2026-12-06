@@ -25,13 +25,14 @@ import {
 } from '../config.js';
 import type { DepositRecord, WithdrawalRecord } from '../db/database.js';
 import {
-  renderBalanceCardAnimatedGif,
+  renderBalanceCardImage,
+  renderDepositInvoiceCardImage,
   renderHouseBalanceImage,
   renderProfileCardImage,
   renderTipCardImage,
 } from '../graphics/casinoCards.js';
 import type { BotContext, CommandModule } from '../types.js';
-import { ONE_HOUR_MS, scheduleAutoDelete } from '../utils/autoDelete.js';
+import { scheduleAutoDelete } from '../utils/autoDelete.js';
 import { decorateEmbedPayload } from '../utils/embedDecorator.js';
 
 const coinChoices = config.supportedCoins.map((c) => ({
@@ -65,14 +66,14 @@ export const balanceCommand: CommandModule = {
     const user = ctx.db.getOrCreateUser(target.id, target.username);
     const avatarDataUri = await fetchAvatarDataUri(target);
 
-    const gif = renderBalanceCardAnimatedGif({
+    const png = renderBalanceCardImage({
       username: target.username,
       balanceCents: user.balance_cents,
       avatarDataUri,
     });
 
-    const attachment = new AttachmentBuilder(gif, { name: 'balance.gif' });
-    const embed = new EmbedBuilder().setColor(0xa855f7).setImage('attachment://balance.gif');
+    const attachment = new AttachmentBuilder(png, { name: 'balance.png' });
+    const embed = new EmbedBuilder().setColor(0xa855f7).setImage('attachment://balance.png');
 
     await interaction.editReply({ embeds: [embed], files: [attachment] });
   },
@@ -169,10 +170,18 @@ async function sendDmWithJumpButton(
   dmEmbed: EmbedBuilder,
   buttonLabel: string,
   autoDeleteMs?: number,
+  dmFiles?: AttachmentBuilder[],
+  dmComponents?: ActionRowBuilder<ButtonBuilder>[],
 ): Promise<ActionRowBuilder<ButtonBuilder>> {
   let dmUrl: string;
   try {
-    const dmMsg = await user.send(decorateEmbedPayload({ embeds: [dmEmbed] }) as any);
+    const dmMsg = await user.send(
+      decorateEmbedPayload({
+        embeds: [dmEmbed],
+        ...(dmFiles && dmFiles.length > 0 ? { files: dmFiles } : {}),
+        ...(dmComponents && dmComponents.length > 0 ? { components: dmComponents } : {}),
+      }) as any,
+    );
     dmUrl = dmMsg.url;
     if (autoDeleteMs) {
       scheduleAutoDelete(dmMsg, autoDeleteMs);
@@ -197,32 +206,59 @@ async function executeDepositToDm(
   const meta = COIN_CATALOG[coin];
   const usdText = formatUsd(chipsToUsd(invoice.amountCents));
 
+  const cashierPng = renderDepositInvoiceCardImage({
+    coinSymbol: meta.symbol,
+    coinNetwork: meta.network,
+    coinColor: meta.color,
+    cryptoAmount: invoice.cryptoAmount,
+    amountChips: invoice.amountCents,
+    invoiceId: invoice.invoiceId,
+    address: invoice.address,
+  });
+  const cashierAttachment = new AttachmentBuilder(cashierPng, { name: 'deposit-cashier.png' });
+
   const dmEmbed = new EmbedBuilder()
-    .setColor(0x38bdf8)
-    .setTitle(`HOKAS BET • Deposit ${meta.symbol} (${meta.network})`)
+    .setColor(meta.color as `#${string}`)
+    .setTitle(`💎 HOKAS BET • VIP Crypto Deposit (${meta.symbol})`)
     .setDescription(
       [
-        `Send **${invoice.cryptoAmount} ${meta.symbol}** (${usdText} → **${formatMoney(invoice.amountCents)}**) to the address below.`,
-        'Your balance credits **automatically** once Apirone confirms the transaction.',
+        `Your dedicated **${meta.name} (${meta.network})** deposit invoice is ready!`,
+        'Chips credit **automatically** to your casino balance once confirmed on-chain.',
         '',
-        `**Exchange Rate:** \`$0.01 = 2 Chips\` (\`$1.00 = 200 Chips\`)`,
-        `**Invoice ID:** \`${invoice.invoiceId}\``,
-        `**Address:** \`${invoice.address}\``,
-        `**Payment Link:** [Open Apirone Checkout](${invoice.invoiceUrl})`,
-        `**Expires:** <t:${Math.floor(Date.now() / 1000) + 3600}:R> (DM auto-deletes after 1 hour)`,
+        `**📋 Copy Deposit Address:**`,
+        `\`\`\`\n${invoice.address}\n\`\`\``,
         invoice.sandbox
-          ? `\n*Sandbox Mode Active: Admins can run \`.admin credit-invoice ${invoice.invoiceId}\` to test auto-crediting.*`
+          ? `\n🧪 *Sandbox Mode: Run \`.admin credit-invoice ${invoice.invoiceId}\` to test instant auto-crediting.*`
           : '',
-      ].join('\n'),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     )
-    .setFooter({ text: `Playthrough: ${config.playthroughMultiplier}x deposit • Message deletes in 1h` });
+    .addFields(
+      { name: '🪙 Send Exact Amount', value: `\`${invoice.cryptoAmount} ${meta.symbol}\`\n(${usdText} USD)`, inline: true },
+      { name: '🎰 You Receive', value: `**+${formatMoney(invoice.amountCents)}**\n(\`$0.01 = 2 Chips\`)`, inline: true },
+      { name: '🆔 Invoice ID', value: `\`${invoice.invoiceId}\`\nPlaythrough: **${config.playthroughMultiplier}x**`, inline: true },
+    )
+    .setImage('attachment://deposit-cashier.png')
+    .setFooter({ text: `HOKAS BET Cashier • Use .ds ${invoice.invoiceId} to check status` });
 
-  const dmRow = await sendDmWithJumpButton(user, dmEmbed, 'Open Deposit in DMs', ONE_HOUR_MS);
+  const dmCheckoutRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setLabel('Open Apirone Checkout').setStyle(ButtonStyle.Link).setURL(invoice.invoiceUrl),
+  );
+
+  const dmRow = await sendDmWithJumpButton(
+    user,
+    dmEmbed,
+    'Open Deposit in DMs',
+    undefined,
+    [cashierAttachment],
+    [dmCheckoutRow],
+  );
   const serverEmbed = new EmbedBuilder()
     .setColor(0x22c55e)
-    .setTitle(`Deposit Invoice Sent to DMs • ${meta.symbol}`)
+    .setTitle(`💎 Deposit Invoice Sent to DMs • ${meta.symbol}`)
     .setDescription(
-      `<@${user.id}>, your **${usdText} → ${formatMoney(invoice.amountCents)}** (**${meta.symbol} / ${meta.network}**) deposit instructions were sent to your DMs.\nClick the button below to jump straight to your DM message!`,
+      `<@${user.id}>, your **${usdText} → +${formatMoney(invoice.amountCents)}** (**${meta.symbol} / ${meta.network}**) cashier card was sent to your DMs!\nClick the button below to jump straight to your DM message.`,
     );
 
   return { serverEmbed, components: [dmRow] };
@@ -392,8 +428,7 @@ export const depositCommand: CommandModule = {
       }
       await interaction.deferReply();
       const { serverEmbed, components } = await executeDepositToDm(interaction.user, coinArg, amountChips, ctx);
-      const sent = await interaction.editReply({ embeds: [serverEmbed], components });
-      scheduleAutoDelete(sent, ONE_HOUR_MS);
+      await interaction.editReply({ embeds: [serverEmbed], components });
       return;
     }
 
@@ -424,7 +459,6 @@ export const depositCommand: CommandModule = {
       components: buildCoinPickerRows(`dep_coin_${interaction.id}`),
       fetchReply: true,
     });
-    scheduleAutoDelete(msg, ONE_HOUR_MS);
 
     const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 90_000 });
     collector.on('collect', async (btn) => {

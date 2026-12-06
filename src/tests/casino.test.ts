@@ -13,6 +13,7 @@ import {
   renderCoinflipImage,
   renderCrashAnimatedGif,
   renderCrashGraphImage,
+  renderDepositInvoiceCardImage,
   renderDiceSliderImage,
   renderHiloImage,
   renderHouseBalanceImage,
@@ -127,6 +128,16 @@ test('Database atomic bets, rank progression, leaderboard, and idempotent deposi
   assert.equal(userAfterDep.wager_req_cents, 2_000);
   const dupCredit = db.creditDepositAtomic(inv.invoiceId, 'tx_abc123', 'completed');
   assert.equal(dupCredit.creditedNow, false);
+
+  // Nested transaction (used by .tip, .daily, .vault, .withdraw) works cleanly via savepoints
+  const recipientId = '100000000000000002';
+  const beforeSender = db.getOrCreateUser(userId).balance_cents;
+  db.transaction(() => {
+    db.adjustBalance(userId, -25, 'tip_out', 'Tip test');
+    db.adjustBalance(recipientId, 25, 'tip_in', 'Tip test', 'Recipient');
+  });
+  assert.equal(db.getOrCreateUser(userId).balance_cents, beforeSender - 25);
+  assert.equal(db.getOrCreateUser(recipientId).balance_cents, 25);
 
   // Admin housebal override & bonus persistence
   db.setHouseCoinOverride('ltc', 12.5);
@@ -332,6 +343,18 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
       amountCents: 20,
     }),
     'tip_card',
+  );
+  assertValidPng(
+    renderDepositInvoiceCardImage({
+      coinSymbol: 'LTC',
+      coinNetwork: 'Litecoin',
+      coinColor: '#345D9D',
+      cryptoAmount: '0.008695',
+      amountChips: 200,
+      invoiceId: 'SBX-DEADBEEF01',
+      address: 'ltc1qw508d6qejxtdg4y5r3zarvary0c5xw7kgmn4n9',
+    }),
+    'deposit_card',
   );
   const divPng = getDividerLinePng();
   assert.equal(divPng[0], 0x89);

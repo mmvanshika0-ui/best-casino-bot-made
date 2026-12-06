@@ -12,6 +12,7 @@ import { chipsToUsd, config, formatMoney, formatUsd } from '../config.js';
 import type { BetRecord } from '../db/database.js';
 import { deriveFloat } from '../services/fairness.js';
 import type { CommandModule } from '../types.js';
+import { decorateEmbedPayload } from '../utils/embedDecorator.js';
 
 interface HelpPage {
   id: string;
@@ -26,20 +27,14 @@ const HELP_PAGES: HelpPage[] = [
     id: 'main',
     label: 'Main Menu',
     description: 'Overview, quick start & chip rate',
-    title: 'ℹ️ Help Command - Main Menu',
+    title: '🛡️ Help Menu',
     body: [
-      'Welcome to **HOKAS BET**, the best Discord Crypto Casino Bot.',
-      '💡 New here? Read `.guide` or pick a category below!',
+      'Welcome to **HOKAS BET**, the best Discord Crypto Casino Bot!',
+      '💳 Instant deposits & withdrawals',
       '',
-      '**Rate:** `$0.01 = 2 Chips` (`$1.00 = 200 Chips` • Instant Crypto via Apirone)',
-      '**Limits:** Min Deposit `$1.00` (200 Chips) • Min Withdraw `$2.00` (400 Chips) • `10x` Playthrough',
-      '**Commands:** Both `.command` and `/command` work everywhere.',
+      '**Rate:** `$0.01 = 2 Chips` (`$1.00 USD = 200 Chips`)',
       '',
-      '**Quick Start:**',
-      '• `.bal` — Check your animated Chip Balance card',
-      '• `.depo ltc 1` — Deposit fast crypto (min `$1.00` = `200 Chips`)',
-      '• `.hb` — View live house funds for `.wd`',
-      '• `.slots 10` / `.crash 10` / `.bj 10` — Play in Chips with high-res visuals',
+      '**Use the dropdown below to navigate!**',
     ].join('\n'),
   },
   {
@@ -140,14 +135,14 @@ export const helpCommand: CommandModule = {
     const buildPayload = (idx: number) => {
       const page = HELP_PAGES[idx];
       const embed = new EmbedBuilder()
-        .setColor(0x38bdf8)
+        .setColor(0x5865f2)
         .setTitle(page.title)
         .setDescription(page.body)
         .setFooter({ text: `HOKAS BET • Page ${idx + 1}/${HELP_PAGES.length}`, iconURL: avatarUrl });
 
       const select = new StringSelectMenuBuilder()
         .setCustomId(`help_select_${interaction.id}`)
-        .setPlaceholder('Select a category')
+        .setPlaceholder('Select a category...')
         .addOptions(
           HELP_PAGES.map((p, i) => ({
             label: p.label,
@@ -161,21 +156,25 @@ export const helpCommand: CommandModule = {
       const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(`help_prev_${interaction.id}`)
-          .setLabel('← Previous')
-          .setStyle(ButtonStyle.Primary)
+          .setLabel('⬅️ Previous')
+          .setStyle(ButtonStyle.Secondary)
           .setDisabled(idx === 0),
-        new ButtonBuilder().setCustomId(`help_home_${interaction.id}`).setLabel('Home').setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(`help_home_${interaction.id}`)
+          .setLabel('💳 Home')
+          .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
           .setCustomId(`help_next_${interaction.id}`)
-          .setLabel('Next →')
-          .setStyle(ButtonStyle.Primary)
+          .setLabel('➡️ Next')
+          .setStyle(ButtonStyle.Secondary)
           .setDisabled(idx === HELP_PAGES.length - 1),
-      );
-      const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId(`help_tos_${interaction.id}`).setLabel('Terms Of Service').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`help_tos_${interaction.id}`)
+          .setLabel('📄 Terms of Service')
+          .setStyle(ButtonStyle.Secondary),
       );
 
-      return { embeds: [embed], components: [row1, row2, row3] };
+      return decorateEmbedPayload({ embeds: [embed], components: [row1, row2] });
     };
 
     const msg = await interaction.reply({ ...buildPayload(pageIndex), fetchReply: true });
@@ -197,18 +196,18 @@ export const helpCommand: CommandModule = {
         if (comp.customId.startsWith('help_tos_')) {
           const tosEmbed = new EmbedBuilder()
             .setColor(0xfbbf24)
-            .setTitle('HOKAS BET • Terms Of Service')
+            .setTitle('📜 HOKAS BET • Terms Of Service')
             .setDescription(
               [
                 '1. **Eligibility:** You must follow Discord Terms of Service and be of legal age in your jurisdiction.',
-                '2. **Playthrough:** Deposited funds carry a 1x wager requirement before withdrawal (anti-arbitrage).',
-                '3. **Provably Fair:** All outcomes are deterministically derived via HMAC-SHA256 and verifiable with `/verify`.',
-                '4. **Abuse:** Multi-accounting, exploit abuse, or chargeback attempts result in account freeze.',
+                `2. **Exchange Rate:** \`$0.01 = 2 Chips\` (\`$1.00 = 200 Chips\`) • Min Deposit \`$1.00\`, Min Withdraw \`$2.00\`.`,
+                `3. **Playthrough:** Deposited funds carry a ${config.playthroughMultiplier}x wager requirement before withdrawal.`,
+                '4. **Provably Fair:** All outcomes are deterministically derived via HMAC-SHA256 and verifiable with `/verify`.',
                 '5. **Responsible Play:** Use `.self-exclude <hours>` anytime to take a break.',
               ].join('\n'),
             )
             .setFooter({ text: 'HOKAS BET', iconURL: avatarUrl });
-          await comp.reply({ embeds: [tosEmbed], ephemeral: true });
+          await comp.reply({ ...decorateEmbedPayload({ embeds: [tosEmbed] }), ephemeral: true });
           return;
         }
 
@@ -388,7 +387,7 @@ export const historyCommand: CommandModule = {
           .setDisabled(p >= totalPages),
       );
 
-      return { embeds: [embed], components: totalPages > 1 ? [row] : [] };
+      return decorateEmbedPayload({ embeds: [embed], components: totalPages > 1 ? [row] : [] });
     };
 
     const msg = await interaction.reply({ ...buildPage(page), fetchReply: true });
