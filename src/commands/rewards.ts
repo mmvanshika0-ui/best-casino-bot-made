@@ -50,7 +50,7 @@ export const rankCommand: CommandModule = {
 };
 
 export const dailyCommand: CommandModule = {
-  data: new SlashCommandBuilder().setName('daily').setDescription('Claim your daily bonus chips with streak rewards'),
+  data: new SlashCommandBuilder().setName('daily').setDescription('Claim your daily 10 Chips bonus'),
   async execute(interaction, ctx) {
     const now = Date.now();
     const dayMs = 24 * 60 * 60 * 1000;
@@ -64,9 +64,7 @@ export const dailyCommand: CommandModule = {
       }
 
       const streak = now - user.last_daily_at <= dayMs * 2 ? Math.min(user.daily_streak + 1, 14) : 1;
-      const rank = ctx.db.getCurrentRank(user.wagered_cents);
-      const baseCents = 200 + (rank ? Math.floor(rank.bonusCents * 0.05) : 0);
-      const rewardCents = baseCents + (streak - 1) * 50;
+      const rewardCents = 10;
 
       const newBal = ctx.db.transaction(() => {
         ctx.db.db
@@ -75,9 +73,13 @@ export const dailyCommand: CommandModule = {
         return ctx.db.adjustBalance(interaction.user.id, rewardCents, 'daily', `Daily Reward (Streak ${streak})`);
       });
 
-      await interaction.reply(
-        `Claimed **${formatMoney(rewardCents)}** daily bonus (Streak **${streak}** days)! New balance: **${formatMoney(newBal)}**.`,
-      );
+      const embed = new EmbedBuilder()
+        .setColor(0x22c55e)
+        .setTitle('🎁 Daily Bonus Claimed')
+        .setDescription(
+          `Claimed **${formatMoney(rewardCents)}** daily bonus (Streak **${streak}** days)!\n**New Balance:** ${formatMoney(newBal)}`,
+        );
+      await interaction.reply({ embeds: [embed] });
     });
   },
 };
