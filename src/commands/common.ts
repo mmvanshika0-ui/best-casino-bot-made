@@ -2,12 +2,13 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ComponentType,
   EmbedBuilder,
   SlashCommandBuilder,
   StringSelectMenuBuilder,
   type InteractionEditReplyOptions,
 } from 'discord.js';
-import { formatMoney } from '../config.js';
+import { chipsToUsd, config, formatMoney, formatUsd } from '../config.js';
 import type { BetRecord } from '../db/database.js';
 import { deriveFloat } from '../services/fairness.js';
 import type { CommandModule } from '../types.js';
@@ -81,6 +82,7 @@ const HELP_PAGES: HelpPage[] = [
       '• `.tip <@user> <chips>` — Send chips to another player',
       '• `.convert <coin> <usd>` — Live crypto & chip price preview',
       '• `.tx` / `.wds` / `.wr` — Transactions, withdrawals & playthrough left',
+      '• `.history` — Full paginated win/loss game history',
     ].join('\n'),
   },
   {
@@ -97,6 +99,7 @@ const HELP_PAGES: HelpPage[] = [
       '• `.ref [code]` — View or bind referral code (0.15% commission)',
       '• `.rain <chips>` — Drop chip rain in chat',
       '• `.lb [daily|weekly|monthly]` — Top 10 wagerers leaderboard',
+      '• `.tos` — View official HOKAS BET Terms of Service',
     ].join('\n'),
   },
   {
@@ -324,4 +327,129 @@ export const selfExcludeCommand: CommandModule = {
   },
 };
 
-export const commonCommands: CommandModule[] = [helpCommand, fairnessCommand, verifyCommand, selfExcludeCommand];
+export const historyCommand: CommandModule = {
+  data: new SlashCommandBuilder()
+    .setName('history')
+    .setDescription('View all casino games you played with win/loss outcome and amounts')
+    .addIntegerOption((opt) => opt.setName('page').setDescription('Page number').setMinValue(1)),
+  async execute(interaction, ctx) {
+    const pageSize = 10;
+    let page = Math.max(1, interaction.options.getInteger('page') ?? 1);
+    const initial = ctx.db.getUserBetsPaginated(interaction.user.id, pageSize, (page - 1) * pageSize);
+
+    if (initial.total === 0) {
+      await interaction.reply({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xa855f7)
+            .setTitle(`${interaction.user.username} • Game History`)
+            .setDescription('You have not played any games yet. Try `.cf 10`, `.keno 10`, or `.bj 10`!'),
+        ],
+      });
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(initial.total / pageSize));
+    page = Math.min(page, totalPages);
+
+    const buildPage = (p: number) => {
+      const data = ctx.db.getUserBetsPaginated(interaction.user.id, pageSize, (p - 1) * pageSize);
+      const net = data.totalWon - data.totalWagered;
+      const netStr = `${net >= 0 ? '+' : ''}${formatMoney(net)}`;
+
+      const lines = data.rows.map((b) => {
+        const icon = b.outcome === 'win' ? '🟢 WIN' : b.outcome === 'push' ? '🟡 PUSH' : '🔴 LOSS';
+        const ts = Math.floor(b.created_at / 1000);
+        return `**${icon}** • **${b.game.toUpperCase()}** (\`${b.id}\`) — Bet: **${formatMoney(b.bet_cents)}** → Payout: **${formatMoney(b.payout_cents)}** (${b.multiplier.toFixed(2)}x) • <t:${ts}:R>`;
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(net >= 0 ? 0x22c55e : 0xa855f7)
+        .setTitle(`${interaction.user.username} • Game History (Page ${p}/${totalPages})`)
+        .setDescription(
+          [
+            `**Total Games:** ${data.total} (**${data.wins}W** / **${data.losses}L**) • **Wagered:** ${formatMoney(data.totalWagered)} • **Won:** ${formatMoney(data.totalWon)} • **Net:** ${netStr}`,
+            '',
+            ...lines,
+          ].join('\n'),
+        )
+        .setFooter({ text: `HOKAS BET • Page ${p} of ${totalPages}` });
+
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`hist_prev_${interaction.id}`)
+          .setLabel('◀ Prev')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(p <= 1),
+        new ButtonBuilder()
+          .setCustomId(`hist_next_${interaction.id}`)
+          .setLabel('Next ▶')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(p >= totalPages),
+      );
+
+      return { embeds: [embed], components: totalPages > 1 ? [row] : [] };
+    };
+
+    const msg = await interaction.reply({ ...buildPage(page), fetchReply: true });
+    if (totalPages <= 1) return;
+
+    const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 120_000 });
+    collector.on('collect', async (btn) => {
+      if (btn.user.id !== interaction.user.id) {
+        await btn.reply({ content: 'Run `.history` to browse your own bet history.', ephemeral: true });
+        return;
+      }
+      if (btn.customId.startsWith('hist_prev_')) page = Math.max(1, page - 1);
+      else if (btn.customId.startsWith('hist_next_')) page = Math.min(totalPages, page + 1);
+      await btn.update(buildPage(page));
+    });
+
+    collector.on('end', async () => {
+      await msg.edit({ components: [] } as InteractionEditReplyOptions).catch(() => {});
+    });
+  },
+};
+
+export const tosCommand: CommandModule = {
+  data: new SlashCommandBuilder().setName('tos').setDescription('Read the official HOKAS BET Casino Terms of Service'),
+  async execute(interaction) {
+    const minDepUsd = formatUsd(chipsToUsd(config.minDepositCents));
+    const minWdUsd = formatUsd(chipsToUsd(config.minWithdrawCents));
+    const embed = new EmbedBuilder()
+      .setColor(0xa855f7)
+      .setTitle('📜 HOKAS BET • Terms of Service')
+      .setDescription(
+        [
+          '**1. Eligibility & Conduct**',
+          '• You must be of legal age in your jurisdiction and comply with Discord Terms of Service.',
+          '• Multi-accounting, bug exploitation, automated farming, or chargeback attempts result in permanent account freeze and forfeiture.',
+          '',
+          '**2. Chip Exchange Rate & Cashier**',
+          `• Official rate: **\`$0.01 = 2 Chips\`** (**\`$1.00 = 200 Chips\`**).`,
+          `• Minimum Deposit: **${minDepUsd}** (**${formatMoney(config.minDepositCents)}**) • Minimum Withdrawal: **${minWdUsd}** (**${formatMoney(config.minWithdrawCents)}**).`,
+          `• All deposits carry a **${config.playthroughMultiplier}x** wager playthrough requirement before withdrawal (e.g. \`$1.00\` deposit = \`$10.00\` / \`2,000 Chips\` wager).`,
+          '• Always send cryptocurrency on the exact matching network shown in your DM invoice; wrong-network transfers cannot be recovered.',
+          '',
+          '**3. Provably Fair & Persistence**',
+          '• Every bet is generated deterministically via HMAC-SHA256 (`server_seed`, `client_seed`, `nonce`) and verifiable via `.verify <bet_id>`.',
+          '• Your wallet balance, VIP rank, and full bet history are stored persistently in our ledger across restarts.',
+          '',
+          '**4. Responsible Gaming & Auto-Clean**',
+          '• Use `.self-exclude <hours>` anytime for a cooling-off lock. Game and DM invoice messages auto-delete after 1 hour.',
+        ].join('\n'),
+      )
+      .setFooter({ text: 'HOKAS BET • Playing confirms acceptance of these Terms' });
+
+    await interaction.reply({ embeds: [embed] });
+  },
+};
+
+export const commonCommands: CommandModule[] = [
+  helpCommand,
+  fairnessCommand,
+  verifyCommand,
+  selfExcludeCommand,
+  historyCommand,
+  tosCommand,
+];

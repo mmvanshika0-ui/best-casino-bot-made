@@ -19,6 +19,7 @@ import {
 import { deriveFloat, fairShuffle } from '../services/fairness.js';
 import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
 import { scheduleAutoDelete } from '../utils/autoDelete.js';
+import { decorateEmbedPayload } from '../utils/embedDecorator.js';
 import { checkGameAllowed, formatRankUnlockNotice, getEndGameComponents } from './gameHelpers.js';
 
 const SUITS: Array<'S' | 'H' | 'D' | 'C'> = ['S', 'H', 'D', 'C'];
@@ -397,16 +398,18 @@ export const minesCommand: CommandModule = {
           ].join('\n'),
         );
 
-      await msg.edit({
-        embeds: [embed],
-        files: [],
-        components: getEndGameComponents(settled.newlyEligibleRanks, {
-          userId: interaction.user.id,
-          game: 'mines',
-          betCents,
-          params: { mines: minesCount },
+      await msg.edit(
+        decorateEmbedPayload({
+          embeds: [embed],
+          files: [],
+          components: getEndGameComponents(settled.newlyEligibleRanks, {
+            userId: interaction.user.id,
+            game: 'mines',
+            betCents,
+            params: { mines: minesCount },
+          }),
         }),
-      });
+      );
     };
 
     collector.on('collect', async (btn) => {

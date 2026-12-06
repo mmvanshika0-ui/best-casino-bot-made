@@ -9,6 +9,7 @@ import {
 } from 'discord.js';
 import { config, formatMoney, type RankTier } from '../config.js';
 import { validateBetInput, type BotContext, type CommandModule } from '../types.js';
+import { decorateEmbedPayload } from '../utils/embedDecorator.js';
 import { buildRankClaimRows } from './rankHelper.js';
 
 export interface ReplaySpec {
@@ -136,7 +137,7 @@ export async function handleReplayButton(
     },
     reply: async (payload: string | InteractionReplyOptions) => {
       replied = true;
-      const clean = stripEphemeral(payload);
+      const clean = decorateEmbedPayload(stripEphemeral(payload));
       const res = await interaction.reply({ ...clean, fetchReply: true } as any);
       return res as unknown as Message;
     },
@@ -145,10 +146,10 @@ export async function handleReplayButton(
       return await interaction.deferReply(opts);
     },
     editReply: async (payload: string | InteractionReplyOptions) => {
-      return await interaction.editReply(stripEphemeral(payload) as any);
+      return await interaction.editReply(decorateEmbedPayload(stripEphemeral(payload)) as any);
     },
     followUp: async (payload: string | InteractionReplyOptions) => {
-      return await interaction.followUp(payload);
+      return await interaction.followUp(decorateEmbedPayload(payload) as any);
     },
   };
 

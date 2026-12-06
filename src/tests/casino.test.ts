@@ -4,6 +4,7 @@ import { allCommands } from '../commandRegistry.js';
 import { config, formatChips, parseUsdToChips, RANK_TIERS, usdToChips } from '../config.js';
 import { CasinoDatabase } from '../db/database.js';
 import {
+  getDividerLinePng,
   renderBalanceCardAnimatedGif,
   renderBalanceCardImage,
   renderBlackjackAnimatedDealGif,
@@ -15,6 +16,7 @@ import {
   renderDiceSliderImage,
   renderHiloImage,
   renderHouseBalanceImage,
+  renderKenoAnimatedGif,
   renderKenoBoardImage,
   renderLeaderboardImage,
   renderLimboImage,
@@ -27,6 +29,7 @@ import {
   renderRouletteWheelAnimatedGif,
   renderSlotsAnimatedGif,
   renderSlotsMachineImage,
+  renderTipCardImage,
   renderTowersImage,
 } from '../graphics/casinoCards.js';
 import { COMMAND_ALIASES } from '../prefixAdapter.js';
@@ -70,8 +73,10 @@ test('Chip exchange rate ($0.01 = 2 Chips) and economy limits', () => {
 test('Database atomic bets, rank progression, leaderboard, and idempotent deposits', async () => {
   const db = new CasinoDatabase(':memory:');
   const userId = '100000000000000001';
+  assert.equal(db.userExists(userId), false);
 
   db.adjustBalance(userId, 40_000, 'admin_give', 'Seed balance', 'Tester');
+  assert.equal(db.userExists(userId), true);
   const placed = db.placeBetAtomic(userId, 'Tester', 20_000);
   assert.equal(placed.user.balance_cents, 20_000);
   assert.equal(placed.user.wagered_cents, 20_000);
@@ -105,6 +110,12 @@ test('Database atomic bets, rank progression, leaderboard, and idempotent deposi
   assert.equal(top.length, 1);
   assert.equal(top[0].user_id, userId);
   assert.equal(top[0].wagered_cents, 20_000);
+
+  // Bet history pagination works
+  const hist = db.getUserBetsPaginated(userId, 10, 0);
+  assert.equal(hist.total, 1);
+  assert.equal(hist.wins, 1);
+  assert.equal(hist.rows[0].game, 'coinflip');
 
   // Idempotent deposit credit test: $1.00 = 200 Chips, 10x playthrough = 2,000 Chips
   const apirone = new ApironeService();
@@ -304,6 +315,26 @@ test('All SVG-to-PNG casino and housebal image generators produce valid PNGs', a
     renderKenoBoardImage({ picks: [3, 7, 14], drawn: [], betCents: 10, payoutCents: 0, multiplier: 0 }),
     'keno_picker',
   );
+  const kenoGif = renderKenoAnimatedGif({
+    picks: [4, 12],
+    drawn: [3, 4, 6, 9, 10, 12, 14, 18],
+    betCents: 10,
+    payoutCents: 55,
+    multiplier: 5.5,
+  });
+  assert.ok(kenoGif.length > 10_000, `kenoGif too small (${kenoGif.length})`);
+  assert.equal(kenoGif.subarray(0, 6).toString('ascii'), 'GIF89a');
+
+  assertValidPng(
+    renderTipCardImage({
+      senderName: 'verifiedyapper',
+      recipientName: 'gunsaddicted',
+      amountCents: 20,
+    }),
+    'tip_card',
+  );
+  const divPng = getDividerLinePng();
+  assert.equal(divPng[0], 0x89);
   assertValidPng(renderRouletteTablePadImage({ betCents: 25_00, selectedChoice: 'red' }), 'roulette_pad');
 
   const rouletteGif = renderRouletteWheelAnimatedGif({

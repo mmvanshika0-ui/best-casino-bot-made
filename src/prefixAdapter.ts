@@ -7,6 +7,7 @@ import {
   type User,
 } from 'discord.js';
 import type { BotContext, CommandModule } from './types.js';
+import { buildFirstTimeRegistrationPayload, decorateEmbedPayload } from './utils/embedDecorator.js';
 
 export const PREFIX = '.';
 
@@ -41,6 +42,12 @@ export const COMMAND_ALIASES: Record<string, string> = {
   jp: 'jackpot',
   h: 'help',
   guide: 'help',
+  pay: 'tip',
+  send: 'tip',
+  hist: 'history',
+  bets: 'history',
+  rules: 'tos',
+  terms: 'tos',
 };
 
 const COIN_SHORTCUTS: Record<string, string> = {
@@ -155,10 +162,21 @@ function parseCommandArgs(cmdName: string, args: string[], userBalanceCents: num
       }
       setNum('amount', args[1]);
       break;
-    case 'tip':
-      setUser('user', args[0]);
-      setNum('amount', args[1]);
+    case 'tip': {
+      // Allow `.tip @user 20` or `.tip 20 @user` or `.tip 20` (replying to user)
+      const u0 = parseUserIdToken(args[0]);
+      const u1 = parseUserIdToken(args[1]);
+      if (u0) {
+        out.userIds.user = u0;
+        setNum('amount', args[1]);
+      } else if (u1) {
+        out.userIds.user = u1;
+        setNum('amount', args[0]);
+      } else {
+        setNum('amount', args[0]);
+      }
       break;
+    }
     case 'coinflip': {
       setNum('bet', args[0]);
       const sideRaw = (args[1] ?? '').toLowerCase();
@@ -298,7 +316,9 @@ function usageHint(cmdName: string): string {
     withdraw: 'Usage: `.withdraw <coin> <chips> <address>` (e.g. `.wd ltc 400 <addr>`, min `400 Chips = $2.00`)',
     'deposit-status': 'Usage: `.deposit-status <invoice_id>`',
     vault: 'Usage: `.vault <deposit|withdraw> <chips>`',
-    tip: 'Usage: `.tip <@user> <chips>`',
+    tip: 'Usage: `.tip <@user> <chips>` (or `.tip <chips> <@user>` or reply `.tip <chips>`)',
+    history: 'Usage: `.history [page]`',
+    tos: 'Usage: `.tos`',
     convert: 'Usage: `.convert <coin> <amount_usd>`',
     coinflip: 'Usage: `.cf <bet> <heads|tails>` (or `.cf 5 h`)',
     dice: 'Usage: `.dice <bet> <over|under> <target>` (e.g. `.dice 5 under 50`)',
@@ -338,8 +358,19 @@ export async function dispatchPrefixCommand(
   const cmd = commandMap.get(cmdName);
   if (!cmd) return;
 
+  const isNewUser = !ctx.db.userExists(message.author.id);
   const user = ctx.db.getOrCreateUser(message.author.id, message.author.username);
   const parsed = parseCommandArgs(cmdName, tokens.slice(1), user.balance_cents);
+
+  // If `.tip <amount>` was used as a Discord reply to someone's message, resolve that author
+  if (cmdName === 'tip' && !parsed.userIds.user && message.reference?.messageId) {
+    try {
+      const refMsg = await message.fetchReference();
+      if (refMsg?.author) parsed.userIds.user = refMsg.author.id;
+    } catch {
+      // Ignore unreachable reply target
+    }
+  }
 
   // Pre-fetch mentioned/ID users and roles if present
   const resolvedUsers = new Map<string, User>();
@@ -432,7 +463,7 @@ export async function dispatchPrefixCommand(
     },
     reply: async (payload: string | InteractionReplyOptions) => {
       replied = true;
-      sentMessage = await message.reply(stripEphemeral(payload) as any);
+      sentMessage = await message.reply(decorateEmbedPayload(stripEphemeral(payload)) as any);
       return sentMessage;
     },
     deferReply: async () => {
@@ -441,7 +472,7 @@ export async function dispatchPrefixCommand(
       return sentMessage;
     },
     editReply: async (payload: string | InteractionReplyOptions) => {
-      const clean = stripEphemeral(payload);
+      const clean = decorateEmbedPayload(stripEphemeral(payload));
       if (sentMessage) {
         return await sentMessage.edit({ content: '', ...clean } as any);
       }
@@ -450,12 +481,15 @@ export async function dispatchPrefixCommand(
       return sentMessage;
     },
     followUp: async (payload: string | InteractionReplyOptions) => {
-      return await message.reply(stripEphemeral(payload) as any);
+      return await message.reply(decorateEmbedPayload(stripEphemeral(payload)) as any);
     },
   };
 
   try {
     await cmd.execute(fakeInteraction, ctx);
+    if (isNewUser && 'send' in message.channel) {
+      await message.channel.send(buildFirstTimeRegistrationPayload() as any).catch(() => {});
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Command error.';
     if (sentMessage) {

@@ -9,6 +9,7 @@ import { dispatchPrefixCommand } from './prefixAdapter.js';
 import { ApironeService } from './services/apirone.js';
 import { startWebhookServer } from './services/webhookServer.js';
 import type { BotContext, CommandModule } from './types.js';
+import { buildFirstTimeRegistrationPayload, decorateEmbedPayload } from './utils/embedDecorator.js';
 
 async function main(): Promise<void> {
   if (!config.discordToken) {
@@ -67,7 +68,29 @@ async function main(): Promise<void> {
       if (interaction.isChatInputCommand()) {
         const cmd = commandMap.get(interaction.commandName);
         if (!cmd) return;
+
+        const isNewUser = !ctx.db.userExists(interaction.user.id);
+        if (isNewUser) {
+          ctx.db.getOrCreateUser(interaction.user.id, interaction.user.username);
+        }
+
+        const origReply = interaction.reply.bind(interaction);
+        const origEditReply = interaction.editReply.bind(interaction);
+        const origFollowUp = interaction.followUp.bind(interaction);
+        (interaction as any).reply = (opts: any) => origReply(decorateEmbedPayload(opts));
+        (interaction as any).editReply = (opts: any) => origEditReply(decorateEmbedPayload(opts));
+        (interaction as any).followUp = (opts: any) => origFollowUp(decorateEmbedPayload(opts));
+
         await cmd.execute(interaction, ctx);
+
+        if (isNewUser) {
+          const regPayload = buildFirstTimeRegistrationPayload();
+          if (interaction.replied || interaction.deferred) {
+            await origFollowUp(regPayload as any).catch(() => {});
+          } else if (interaction.channel && 'send' in interaction.channel) {
+            await (interaction.channel as any).send(regPayload).catch(() => {});
+          }
+        }
         return;
       }
 

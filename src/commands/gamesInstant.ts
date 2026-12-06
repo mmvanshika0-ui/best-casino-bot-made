@@ -15,6 +15,7 @@ import {
   renderCoinflipChooseImage,
   renderCoinflipImage,
   renderDiceSliderImage,
+  renderKenoAnimatedGif,
   renderKenoBoardImage,
   renderLimboImage,
   renderPlinkoBoardImage,
@@ -727,15 +728,16 @@ async function resolveKenoDraw(
       details: { picks, drawn, hits },
     });
 
-    const png = renderKenoBoardImage({ picks, drawn, betCents, payoutCents, multiplier: mult });
-    const attachment = new AttachmentBuilder(png, { name: 'keno.png' });
+    const gif = renderKenoAnimatedGif({ picks, drawn, betCents, payoutCents, multiplier: mult });
+    const attachment = new AttachmentBuilder(gif, { name: 'keno.gif' });
     const embed = new EmbedBuilder()
-      .setColor(won ? 0x22c55e : 0xf43f5e)
+      .setColor(won ? 0xfacc15 : 0xf43f5e)
       .setTitle(`Keno • ${hits} Hits`)
       .setDescription(
         `${won ? `Matched **${hits}** numbers for **${formatMoney(payoutCents)}** (${mult}x)!` : `Matched ${hits} of ${picks.length} picks.`}\n**Balance:** ${formatMoney(settled.newBalanceCents)} • **Bet ID:** \`${settled.betId}\`${formatRankUnlockNotice(settled.newlyEligibleRanks)}`,
       )
-      .setImage('attachment://keno.png');
+      .setImage('attachment://keno.gif')
+      .setFooter({ text: 'HOKAS BET' });
 
     const components = getEndGameComponents(settled.newlyEligibleRanks, {
       userId,

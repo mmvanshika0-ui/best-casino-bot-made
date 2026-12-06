@@ -259,6 +259,54 @@ export class CasinoDatabase {
     }
   }
 
+  public userExists(userId: string): boolean {
+    const row = this.db.prepare('SELECT 1 FROM users WHERE user_id = ?').get(userId);
+    return Boolean(row);
+  }
+
+  public getUserBetsPaginated(
+    userId: string,
+    limit = 10,
+    offset = 0,
+  ): {
+    total: number;
+    wins: number;
+    losses: number;
+    totalWagered: number;
+    totalWon: number;
+    rows: BetRecord[];
+  } {
+    const agg = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN outcome = 'win' THEN 1 ELSE 0 END), 0) AS wins,
+                COALESCE(SUM(CASE WHEN outcome = 'loss' THEN 1 ELSE 0 END), 0) AS losses,
+                COALESCE(SUM(bet_cents), 0) AS totalWagered,
+                COALESCE(SUM(payout_cents), 0) AS totalWon
+         FROM bets WHERE user_id = ?`,
+      )
+      .get(userId) as {
+      total: number;
+      wins: number;
+      losses: number;
+      totalWagered: number;
+      totalWon: number;
+    };
+
+    const rows = this.db
+      .prepare('SELECT * FROM bets WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(userId, limit, offset) as unknown as BetRecord[];
+
+    return {
+      total: agg.total ?? 0,
+      wins: agg.wins ?? 0,
+      losses: agg.losses ?? 0,
+      totalWagered: agg.totalWagered ?? 0,
+      totalWon: agg.totalWon ?? 0,
+      rows,
+    };
+  }
+
   public getOrCreateUser(userId: string, username = 'Player'): UserRecord {
     const existing = this.db.prepare('SELECT * FROM users WHERE user_id = ?').get(userId) as UserRecord | undefined;
     if (existing) {

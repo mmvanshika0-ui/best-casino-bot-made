@@ -28,9 +28,11 @@ import {
   renderBalanceCardAnimatedGif,
   renderHouseBalanceImage,
   renderProfileCardImage,
+  renderTipCardImage,
 } from '../graphics/casinoCards.js';
 import type { BotContext, CommandModule } from '../types.js';
 import { ONE_HOUR_MS, scheduleAutoDelete } from '../utils/autoDelete.js';
+import { decorateEmbedPayload } from '../utils/embedDecorator.js';
 
 const coinChoices = config.supportedCoins.map((c) => ({
   name: `${COIN_CATALOG[c].symbol} (${COIN_CATALOG[c].network})`,
@@ -170,7 +172,7 @@ async function sendDmWithJumpButton(
 ): Promise<ActionRowBuilder<ButtonBuilder>> {
   let dmUrl: string;
   try {
-    const dmMsg = await user.send({ embeds: [dmEmbed] });
+    const dmMsg = await user.send(decorateEmbedPayload({ embeds: [dmEmbed] }) as any);
     dmUrl = dmMsg.url;
     if (autoDeleteMs) {
       scheduleAutoDelete(dmMsg, autoDeleteMs);
@@ -721,12 +723,34 @@ export const tipCommand: CommandModule = {
         return;
       }
 
+      await interaction.deferReply();
       ctx.db.transaction(() => {
         ctx.db.adjustBalance(interaction.user.id, -amountCents, 'tip_out', `Tipped ${target.username}`, interaction.user.username);
         ctx.db.adjustBalance(target.id, amountCents, 'tip_in', `Tip from ${interaction.user.username}`, target.username);
       });
 
-      await interaction.reply(`<@${interaction.user.id}> tipped **${formatMoney(amountCents)}** to <@${target.id}>!`);
+      const [senderAvatarUri, recipientAvatarUri] = await Promise.all([
+        fetchAvatarDataUri(interaction.user),
+        fetchAvatarDataUri(target),
+      ]);
+
+      const png = renderTipCardImage({
+        senderName: interaction.user.username,
+        recipientName: target.username,
+        amountCents,
+        senderAvatarUri,
+        recipientAvatarUri,
+      });
+
+      const attachment = new AttachmentBuilder(png, { name: 'tip.png' });
+      const embed = new EmbedBuilder()
+        .setColor(0x22c55e)
+        .setTitle('✅ Tip Sent')
+        .setDescription(`You sent **${formatMoney(amountCents)}** to <@${target.id}>.`)
+        .setImage('attachment://tip.png')
+        .setFooter({ text: 'HOKAS BET' });
+
+      await interaction.editReply({ embeds: [embed], files: [attachment] });
     });
   },
 };

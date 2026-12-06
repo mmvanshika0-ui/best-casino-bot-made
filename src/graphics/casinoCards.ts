@@ -24,6 +24,93 @@ const ASSET_FILES: Record<string, string> = {
 };
 
 const assetUriCache = new Map<string, string>();
+let cachedDividerLinePng: Buffer | null = null;
+
+export function getDividerLinePng(): Buffer {
+  if (cachedDividerLinePng) return cachedDividerLinePng;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="4" viewBox="0 0 800 4">
+    <defs>
+      <linearGradient id="lineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#334155" stop-opacity="0.35"/>
+        <stop offset="50%" stop-color="#A855F7" stop-opacity="0.85"/>
+        <stop offset="100%" stop-color="#334155" stop-opacity="0.35"/>
+      </linearGradient>
+    </defs>
+    <rect x="0" y="1" width="800" height="2" rx="1" fill="url(#lineGrad)"/>
+  </svg>`;
+  cachedDividerLinePng = renderSvgToPng(svg, 800);
+  return cachedDividerLinePng;
+}
+
+export function renderTipCardImage(params: {
+  senderName: string;
+  recipientName: string;
+  amountCents: number;
+  senderAvatarUri?: string | null;
+  recipientAvatarUri?: string | null;
+  timestampLabel?: string;
+}): Buffer {
+  const width = 760;
+  const height = 248;
+  const chipsStr = formatChips(params.amountCents);
+  const usdStr = `(${formatUsd(chipsToUsd(params.amountCents))} USD)`;
+  const dateText =
+    params.timestampLabel ??
+    new Date().toLocaleString('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      hour12: false,
+      timeZone: 'UTC',
+    });
+
+  const senderInitial = (params.senderName.trim()[0] ?? 'S').toUpperCase();
+  const recipientInitial = (params.recipientName.trim()[0] ?? 'R').toUpperCase();
+
+  const renderPfp = (cx: number, cy: number, r: number, uri: string | null | undefined, initial: string, clipId: string) => {
+    if (uri) {
+      return {
+        clip: `<clipPath id="${clipId}"><circle cx="${cx}" cy="${cy}" r="${r}"/></clipPath>`,
+        svg: `
+          <circle cx="${cx}" cy="${cy}" r="${r + 3}" fill="#A855F7" fill-opacity="0.22" stroke="#C084FC" stroke-width="2.4"/>
+          <image href="${uri}" x="${cx - r}" y="${cy - r}" width="${r * 2}" height="${r * 2}" clip-path="url(#${clipId})" preserveAspectRatio="xMidYMid slice"/>
+        `,
+      };
+    }
+    return {
+      clip: '',
+      svg: `
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="#2E1065" stroke="#C084FC" stroke-width="2.4"/>
+        <text x="${cx}" y="${cy + 12}" text-anchor="middle" fill="#FAF5FF" font-size="34" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(initial)}</text>
+      `,
+    };
+  };
+
+  const leftPfp = renderPfp(172, 118, 46, params.senderAvatarUri, senderInitial, 'tipSenderClip');
+  const rightPfp = renderPfp(588, 118, 46, params.recipientAvatarUri, recipientInitial, 'tipRecipientClip');
+  const sName = params.senderName.length > 18 ? `${params.senderName.slice(0, 17)}…` : params.senderName;
+  const rName = params.recipientName.length > 18 ? `${params.recipientName.slice(0, 17)}…` : params.recipientName;
+
+  const body = `
+    <defs>${leftPfp.clip}${rightPfp.clip}</defs>
+    <text x="${width / 2}" y="38" text-anchor="middle" fill="#9CA3AF" font-size="14" font-weight="600" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">HOKAS BET  |  ${escapeXml(dateText)}</text>
+
+    ${leftPfp.svg}
+    <text x="172" y="196" text-anchor="middle" fill="#FAF5FF" font-size="20" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(sName)}</text>
+
+    ${rightPfp.svg}
+    <text x="588" y="196" text-anchor="middle" fill="#FAF5FF" font-size="20" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(rName)}</text>
+
+    <text x="${width / 2}" y="94" text-anchor="middle" fill="#FAF5FF" font-size="28" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(chipsStr)}</text>
+    <!-- Green transfer arrow -->
+    <polygon points="274,116 446,116 446,102 486,123 446,144 446,130 274,130" fill="#22C55E"/>
+    <text x="${width / 2}" y="170" text-anchor="middle" fill="#94A3B8" font-size="17" font-weight="600" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(usdStr)}</text>
+  `;
+
+  return renderSvgToPng(svgShell(width, height, '#22C55E', body), width);
+}
 
 function getSlotIconUri(key: string): string | null {
   const cached = assetUriCache.get(key);
@@ -1329,22 +1416,47 @@ export function renderLimboImage(params: {
   return renderSvgToPng(svgShell(width, height, accent, body));
 }
 
-export function renderKenoBoardImage(params: {
-  picks: number[];
-  drawn: number[];
-  betCents: number;
-  payoutCents: number;
-  multiplier: number;
-}): Buffer {
+function buildKenoSvg(
+  params: {
+    picks: number[];
+    drawn: number[];
+    betCents: number;
+    payoutCents: number;
+    multiplier: number;
+  },
+  revealedCount: number,
+  phase = 0,
+): string {
   const width = 920;
   const height = 456;
   const pickSet = new Set(params.picks);
-  const drawnSet = new Set(params.drawn);
   const isSelecting = params.drawn.length === 0;
-  const hits = params.picks.filter((n) => drawnSet.has(n)).length;
-  const accent = isSelecting ? '#22C55E' : params.payoutCents > 0 ? '#22C55E' : '#F43F5E';
+  const activeDrawn = isSelecting ? [] : params.drawn.slice(0, revealedCount);
+  const activeDrawnSet = new Set(activeDrawn);
+  const fullReveal = !isSelecting && revealedCount >= params.drawn.length;
+  const hits = params.picks.filter((n) => activeDrawnSet.has(n)).length;
+  const accent = isSelecting
+    ? '#22C55E'
+    : !fullReveal
+      ? '#A855F7'
+      : params.payoutCents > 0
+        ? '#FACC15'
+        : '#F43F5E';
 
-  // 5 columns x 4 rows (numbers 1..20 matching Discord button grid!)
+  const goldDefs = `
+    <defs>
+      <linearGradient id="goldBrickGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#FEF08A"/>
+        <stop offset="45%" stop-color="#FACC15"/>
+        <stop offset="100%" stop-color="#B45309"/>
+      </linearGradient>
+      <linearGradient id="goldBrickInner" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#FDE047"/>
+        <stop offset="100%" stop-color="#D97706"/>
+      </linearGradient>
+    </defs>
+  `;
+
   const cells: string[] = [];
   for (let n = 1; n <= 20; n++) {
     const col = (n - 1) % 5;
@@ -1352,44 +1464,68 @@ export function renderKenoBoardImage(params: {
     const x = 44 + col * 94;
     const y = 114 + row * 72;
     const isPick = pickSet.has(n);
-    const isDrawn = drawnSet.has(n);
-
-    let fill = '#130726';
-    let stroke = '#3B1D6A';
-    let textCol = '#E9D5FF';
-    let badge = '';
+    const isDrawn = activeDrawnSet.has(n);
 
     if (isSelecting) {
-      if (isPick) {
-        fill = '#14532D';
-        stroke = '#22C55E';
-        textCol = '#FFFFFF';
-        badge = `<circle cx="${x + 70}" cy="${y + 14}" r="4.5" fill="#4ADE80"/>`;
-      }
-    } else if (isPick && isDrawn) {
-      fill = '#15803D';
-      stroke = '#FBBF24';
-      textCol = '#FFFFFF';
-      badge = `<circle cx="${x + 70}" cy="${y + 14}" r="5" fill="#FBBF24"/>`;
-    } else if (isPick) {
-      fill = '#4C1D95';
-      stroke = '#A855F7';
-      textCol = '#DDD6FE';
-    } else if (isDrawn) {
-      fill = '#78350F';
-      stroke = '#F59E0B';
-      textCol = '#FEF3C7';
+      const fill = isPick ? '#14532D' : '#130726';
+      const stroke = isPick ? '#22C55E' : '#3B1D6A';
+      const textCol = isPick ? '#FFFFFF' : '#E9D5FF';
+      const badge = isPick ? `<circle cx="${x + 70}" cy="${y + 14}" r="4.5" fill="#4ADE80"/>` : '';
+      cells.push(`
+        <rect x="${x}" y="${y}" width="84" height="62" rx="13" fill="${fill}" stroke="${stroke}" stroke-width="${isPick ? 2.6 : 1.5}"/>
+        <text x="${x + 42}" y="${y + 39}" text-anchor="middle" fill="${textCol}" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${n}</text>
+        ${badge}
+      `);
+      continue;
     }
 
+    if (isPick && isDrawn) {
+      // Matched Hit -> Shiny 3D Gold Brick!
+      const sparkleOffset = (phase % 2) * 0.35 + 0.65;
+      cells.push(`
+        <rect x="${x + 2}" y="${y + 4}" width="84" height="62" rx="12" fill="#451A03" fill-opacity="0.85"/>
+        <rect x="${x}" y="${y}" width="84" height="62" rx="12" fill="url(#goldBrickGrad)" stroke="#FEF9C3" stroke-width="2.4"/>
+        <rect x="${x + 6}" y="${y + 6}" width="72" height="50" rx="8" fill="url(#goldBrickInner)" stroke="#92400E" stroke-width="1.2"/>
+        <polygon points="${x + 10},${y + 8} ${x + 36},${y + 8} ${x + 20},${y + 54} ${x + 8},${y + 54}" fill="#FFFFFF" fill-opacity="0.22"/>
+        <text x="${x + 42}" y="${y + 40}" text-anchor="middle" fill="#271202" font-size="25" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${n}</text>
+        <circle cx="${x + 71}" cy="${y + 14}" r="4" fill="#FFFFFF" fill-opacity="${sparkleOffset.toFixed(2)}"/>
+      `);
+      continue;
+    }
+
+    if (isDrawn) {
+      // Drawn number (not picked by user)
+      cells.push(`
+        <rect x="${x}" y="${y}" width="84" height="62" rx="13" fill="#431407" stroke="#F59E0B" stroke-width="2.4"/>
+        <text x="${x + 42}" y="${y + 39}" text-anchor="middle" fill="#FDE68A" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${n}</text>
+      `);
+      continue;
+    }
+
+    if (isPick && !fullReveal) {
+      // Waiting pick during draw animation
+      cells.push(`
+        <rect x="${x}" y="${y}" width="84" height="62" rx="13" fill="#2E1065" stroke="#A855F7" stroke-width="2.2"/>
+        <text x="${x + 42}" y="${y + 39}" text-anchor="middle" fill="#E9D5FF" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${n}</text>
+      `);
+      continue;
+    }
+
+    // Empty / non-hit blocks go black progressively during draw and stay black at end
+    const progress = revealedCount / Math.max(1, params.drawn.length);
+    const tileThreshold = (n / 20) * 0.85;
+    const isBlacked = fullReveal || progress >= tileThreshold;
+    const fill = isPick ? '#1A0B2E' : isBlacked ? '#050209' : '#130726';
+    const stroke = isPick ? '#581C87' : isBlacked ? '#141020' : '#3B1D6A';
+    const textCol = isPick ? '#9333EA' : isBlacked ? '#2D2A3E' : '#8B5CF6';
+
     cells.push(`
-      <rect x="${x}" y="${y}" width="84" height="62" rx="13" fill="${fill}" stroke="${stroke}" stroke-width="${isPick || isDrawn ? 2.6 : 1.5}"/>
-      <text x="${x + 42}" y="${y + 39}" text-anchor="middle" fill="${textCol}" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${n}</text>
-      ${badge}
+      <rect x="${x}" y="${y}" width="84" height="62" rx="13" fill="${fill}" stroke="${stroke}" stroke-width="${isPick ? 2 : 1.3}"/>
+      <text x="${x + 42}" y="${y + 39}" text-anchor="middle" fill="${textCol}" font-size="22" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${n}</text>
     `);
   }
 
-  // Drawn balls tray in right panel (up to 8 balls)
-  const ballsSvg = params.drawn
+  const ballsSvg = activeDrawn
     .slice(0, 8)
     .map((num, idx) => {
       const col = idx % 4;
@@ -1398,18 +1534,21 @@ export function renderKenoBoardImage(params: {
       const by = 216 + row * 44;
       const isHit = pickSet.has(num);
       return `
-        <circle cx="${bx}" cy="${by}" r="18" fill="${isHit ? '#16A34A' : '#1E0B36'}" stroke="${isHit ? '#FBBF24' : '#A855F7'}" stroke-width="2"/>
-        <text x="${bx}" y="${by + 6}" text-anchor="middle" fill="#FAF5FF" font-size="14" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${num}</text>
+        <circle cx="${bx}" cy="${by}" r="18" fill="${isHit ? '#F59E0B' : '#1E0B36'}" stroke="${isHit ? '#FEF08A' : '#A855F7'}" stroke-width="2.2"/>
+        <text x="${bx}" y="${by + 6}" text-anchor="middle" fill="${isHit ? '#271202' : '#FAF5FF'}" font-size="14" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${num}</text>
       `;
     })
     .join('');
 
   const badgeText = isSelecting
     ? `SELECTED: ${params.picks.length}/8`
-    : `${hits} HITS • ${params.multiplier.toFixed(2)}x`;
+    : !fullReveal
+      ? `DRAWING: ${revealedCount}/${params.drawn.length}`
+      : `${hits} HITS • ${params.multiplier.toFixed(2)}x`;
 
   const body = `
-    ${headerBar(width, 'HOKAS BET • KENO 20-BALL', isSelecting ? `Wager: ${formatMoney(params.betCents)} • Tap numbers (1–8), then press Green Start!` : `Picked ${params.picks.length} numbers • 8 winning balls drawn`, badgeText, accent)}
+    ${goldDefs}
+    ${headerBar(width, 'HOKAS BET • KENO 20-BALL', isSelecting ? `Wager: ${formatMoney(params.betCents)} • Tap numbers (1–8), then press Green Start!` : !fullReveal ? `Drawing winning balls (${revealedCount}/8)...` : `Picked ${params.picks.length} numbers • 8 winning balls drawn`, badgeText, accent)}
     ${cells.join('')}
     <rect x="530" y="114" width="354" height="278" rx="18" fill="#100622" stroke="#2E1065" stroke-width="1.8"/>
     <text x="556" y="152" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting ? 'SELECTED NUMBERS' : 'MATCHES &amp; BALLS DRAWN'}</text>
@@ -1418,11 +1557,38 @@ export function renderKenoBoardImage(params: {
     <line x1="556" y1="290" x2="858" y2="290" stroke="#2E1065"/>
     <text x="556" y="324" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">WAGER</text>
     <text x="556" y="356" fill="#FAF5FF" font-size="22" font-weight="800" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${escapeXml(formatMoney(params.betCents))}</text>
-    <text x="720" y="324" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting ? 'STATUS' : 'PAYOUT'}</text>
-    <text x="720" y="356" fill="${accent}" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting ? 'READY' : escapeXml(formatMoney(params.payoutCents))}</text>
-    ${footerBar(width, height, isSelecting ? 'Selected numbers turn GREEN • Click Green Start to draw 8 balls' : 'Green+Gold = Hit • Purple = Your Pick • Amber = Drawn', 'Provably Fair Keno')}
+    <text x="720" y="324" fill="#C4B5FD" font-size="12" font-weight="700" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting || !fullReveal ? 'STATUS' : 'PAYOUT'}</text>
+    <text x="720" y="356" fill="${accent}" font-size="24" font-weight="900" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif">${isSelecting ? 'READY' : !fullReveal ? 'LIVE...' : escapeXml(formatMoney(params.payoutCents))}</text>
+    ${footerBar(width, height, isSelecting ? 'Selected numbers turn GREEN • Click Green Start to draw 8 balls' : 'Gold Brick = Matched Hit • Black = Empty • Amber = Drawn', 'Provably Fair Keno')}
   `;
-  return renderSvgToPng(svgShell(width, height, accent, body));
+  return svgShell(width, height, accent, body);
+}
+
+export function renderKenoBoardImage(params: {
+  picks: number[];
+  drawn: number[];
+  betCents: number;
+  payoutCents: number;
+  multiplier: number;
+}): Buffer {
+  return renderSvgToPng(buildKenoSvg(params, params.drawn.length, 0));
+}
+
+export function renderKenoAnimatedGif(params: {
+  picks: number[];
+  drawn: number[];
+  betCents: number;
+  payoutCents: number;
+  multiplier: number;
+}): Buffer {
+  const svgs: string[] = [];
+  const total = params.drawn.length;
+  for (let r = 0; r <= total; r++) {
+    svgs.push(buildKenoSvg(params, r, r));
+  }
+  svgs.push(buildKenoSvg(params, total, total + 1));
+  svgs.push(buildKenoSvg(params, total, total + 2));
+  return renderSvgFramesToGif(svgs, 920, 456, 175, -1);
 }
 
 export function renderTowersImage(params: {
