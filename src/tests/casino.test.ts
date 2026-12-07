@@ -143,6 +143,18 @@ test('Database atomic bets, rank progression, leaderboard, and idempotent deposi
   const restored = db2.importBackupSnapshot(snap);
   assert.ok(restored.usersRestored >= 2);
   assert.equal(db2.getOrCreateUser(userId).balance_cents, 59_200 + RANK_TIERS[0].bonusCents);
+
+  // Privacy setting & Guild security persistence
+  db2.setUserPrivacy(userId, true, 'Tester');
+  assert.equal(db2.getOrCreateUser(userId).is_private, 1);
+  db2.setUserPrivacy(userId, false, 'Tester');
+  assert.equal(db2.getOrCreateUser(userId).is_private, 0);
+  db2.setGuildSecurityEnabled('guild_sec_1', 'antiscam', true);
+  db2.setGuildSecurityEnabled('guild_sec_1', 'nolinks', true);
+  db2.setGuildSecurityEnabled('guild_sec_1', 'antiraid', true);
+  assert.equal(db2.isGuildSecurityEnabled('guild_sec_1', 'antiscam'), true);
+  assert.equal(db2.isGuildSecurityEnabled('guild_sec_1', 'nolinks'), true);
+  assert.equal(db2.isGuildSecurityEnabled('guild_sec_1', 'antiraid'), true);
   db2.close();
 
   // Idempotent deposit credit test: $1.00 = 200 Chips, 10x playthrough = 2,000 Chips
@@ -443,5 +455,9 @@ test('Slash command registry and prefix aliases are valid', () => {
   assert.equal(COMMAND_ALIASES.tower, 'towers');
   assert.equal(COMMAND_ALIASES.thread, undefined);
   assert.ok(names.has('thread'));
-  assert.ok(names.size >= 30, `Expected >= 30 commands, got ${names.size}`);
+  assert.ok(names.has('privacy'));
+  assert.ok(names.has('spam'));
+  assert.ok(names.has('link'));
+  assert.ok(names.has('bot'));
+  assert.ok(names.size >= 34, `Expected >= 34 commands, got ${names.size}`);
 });

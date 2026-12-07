@@ -59,6 +59,10 @@ export const COMMAND_ALIASES: Record<string, string> = {
   rake: 'rakeback',
   room: 'thread',
   private: 'thread',
+  priv: 'privacy',
+  scam: 'spam',
+  links: 'link',
+  antiraid: 'bot',
 };
 
 const COIN_SHORTCUTS: Record<string, string> = {
@@ -104,6 +108,7 @@ function normalizeBet(raw: string | undefined, maxBalanceCents?: number): number
 
 interface ParsedArgs {
   subcommand?: string;
+  subcommandGroup?: string;
   strings: Record<string, string>;
   numbers: Record<string, number>;
   booleans: Record<string, boolean>;
@@ -269,6 +274,31 @@ function parseCommandArgs(cmdName: string, args: string[], userBalanceCents: num
     case 'self-exclude':
       setNum('hours', args[0]);
       break;
+    case 'privacy': {
+      const m = (args[0] ?? '').toLowerCase();
+      if (m === 'private' || m === 'priv' || m === 'hide') out.strings.mode = 'private';
+      else if (m === 'public' || m === 'pub' || m === 'show') out.strings.mode = 'public';
+      break;
+    }
+    case 'spam': {
+      const sub = (args[0] ?? 'off').toLowerCase();
+      out.subcommand = sub === 'on' || sub === 'enable' ? 'on' : 'off';
+      break;
+    }
+    case 'link': {
+      const sub = (args[0] ?? 'disable').toLowerCase();
+      out.subcommand = sub === 'enable' || sub === 'on' ? 'enable' : 'disable';
+      break;
+    }
+    case 'bot': {
+      // Allow `.bot spam off` or `.bot off`
+      out.subcommandGroup = 'spam';
+      const first = (args[0] ?? '').toLowerCase();
+      const second = (args[1] ?? '').toLowerCase();
+      const target = first === 'spam' ? second : first;
+      out.subcommand = target === 'on' || target === 'enable' ? 'on' : 'off';
+      break;
+    }
     case 'thread': {
       const sub = (args[0] ?? 'create').toLowerCase();
       if (sub === 'add' || sub === 'invite') {
@@ -360,6 +390,10 @@ function usageHint(cmdName: string): string {
     keno: 'Usage: `.keno <bet>` (e.g. `.keno 10`)',
     towers: 'Usage: `.tower <bet> [easy|medium|hard]` (e.g. `.tower 10`)',
     thread: 'Usage: `.thread` | `.thread add <@user>` | `.thread remove <@user>` | `.thread delete`',
+    privacy: 'Usage: `.privacy [public|private]`',
+    spam: 'Usage: `.spam <off|on>`',
+    link: 'Usage: `.link <disable|enable>`',
+    bot: 'Usage: `.bot spam <off|on>`',
     rps: 'Usage: `.rps <bet> <rock|paper|scissors>`',
     duel: 'Usage: `.duel <@user> <bet> [coinflip|dice]`',
     promo: 'Usage: `.promo <code>`',
@@ -465,6 +499,10 @@ export async function dispatchPrefixCommand(
       getSubcommand: () => {
         if (!parsed.subcommand) missingError('subcommand');
         return parsed.subcommand;
+      },
+      getSubcommandGroup: (required = false) => {
+        if (required && !parsed.subcommandGroup) missingError('subcommand_group');
+        return parsed.subcommandGroup ?? null;
       },
       getString: (name: string, required = false) => {
         const v = parsed.strings[name] ?? null;

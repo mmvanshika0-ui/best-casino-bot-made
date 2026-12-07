@@ -30,6 +30,7 @@ export interface UserRecord {
   referred_by: string | null;
   referral_code: string;
   claimed_ranks: string;
+  is_private: number;
   created_at: number;
 }
 
@@ -234,6 +235,12 @@ export class CasinoDatabase {
 
     try {
       this.db.exec('ALTER TABLE users ADD COLUMN rakeback_micro INTEGER NOT NULL DEFAULT 0');
+    } catch {
+      // Column already exists on existing DBs
+    }
+
+    try {
+      this.db.exec('ALTER TABLE users ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0');
     } catch {
       // Column already exists on existing DBs
     }
@@ -756,6 +763,19 @@ export class CasinoDatabase {
     this.db.prepare('DELETE FROM private_threads WHERE thread_id = ?').run(threadId);
   }
 
+  public setUserPrivacy(userId: string, isPrivate: boolean, username = 'Player'): void {
+    this.getOrCreateUser(userId, username);
+    this.db.prepare('UPDATE users SET is_private = ? WHERE user_id = ?').run(isPrivate ? 1 : 0, userId);
+  }
+
+  public isGuildSecurityEnabled(guildId: string, feature: 'antiscam' | 'nolinks' | 'antiraid'): boolean {
+    return this.getSetting(`guild_security:${feature}:${guildId}`, '0') === '1';
+  }
+
+  public setGuildSecurityEnabled(guildId: string, feature: 'antiscam' | 'nolinks' | 'antiraid', enabled: boolean): void {
+    this.setSetting(`guild_security:${feature}:${guildId}`, enabled ? '1' : '0');
+  }
+
   public getUserCount(): number {
     const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
     return row.cnt ?? 0;
@@ -796,8 +816,8 @@ export class CasinoDatabase {
           deposited_cents, withdrawn_cents, wager_req_cents, rakeback_cents, rakeback_micro,
           client_seed, server_seed, server_seed_hash, nonce, frozen, freeze_reason,
           self_excluded_until, last_daily_at, daily_streak, last_weekly_at, last_monthly_at,
-          referred_by, referral_code, claimed_ranks, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          referred_by, referral_code, claimed_ranks, is_private, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
           username=excluded.username,
           balance_cents=excluded.balance_cents,
@@ -821,7 +841,8 @@ export class CasinoDatabase {
           last_weekly_at=excluded.last_weekly_at,
           last_monthly_at=excluded.last_monthly_at,
           referred_by=excluded.referred_by,
-          claimed_ranks=excluded.claimed_ranks
+          claimed_ranks=excluded.claimed_ranks,
+          is_private=excluded.is_private
       `);
 
       for (const u of users) {
@@ -852,6 +873,7 @@ export class CasinoDatabase {
           u.referred_by ?? null,
           String(u.referral_code ?? `REF-${String(u.user_id).slice(-4)}${randomHex(2).toUpperCase()}`),
           String(u.claimed_ranks ?? '[]'),
+          Number(u.is_private ?? 0),
           Number(u.created_at ?? Date.now()),
         );
         usersRestored++;

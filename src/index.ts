@@ -3,6 +3,7 @@ import { allCommands } from './commandRegistry.js';
 import { handleThreadButtonInteraction } from './commands/common.js';
 import { handleRankClaimButton } from './commands/rankHelper.js';
 import { handleReplayButton } from './commands/replayHelper.js';
+import { enforceServerSecurity, handleGuildMemberJoinSecurity } from './commands/security.js';
 import { config, formatMoney } from './config.js';
 import { CasinoDatabase } from './db/database.js';
 import { deploySlashCommands } from './deploy-commands.js';
@@ -25,9 +26,11 @@ async function main(): Promise<void> {
   console.log(`[DB] SQLite path: ${config.dbPath} (Railway Volume: ${vol || 'NOT MOUNTED - data is ephemeral without a Volume!'})`);
   const db = new CasinoDatabase(config.dbPath);
   const apirone = new ApironeService();
-  const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
-  });
+  const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent];
+  if ((process.env.ENABLE_MEMBERS_INTENT ?? 'false').toLowerCase() === 'true') {
+    intents.push(GatewayIntentBits.GuildMembers);
+  }
+  const client = new Client({ intents });
 
   const commandMap = new Map<string, CommandModule>(allCommands.map((c) => [c.data.name, c]));
   const ctx: BotContext = { db, apirone, client };
@@ -114,7 +117,13 @@ async function main(): Promise<void> {
   });
 
   client.on(Events.MessageCreate, async (message) => {
+    const blocked = await enforceServerSecurity(message, ctx);
+    if (blocked) return;
     await dispatchPrefixCommand(message, commandMap, ctx);
+  });
+
+  client.on(Events.GuildMemberAdd, async (member) => {
+    await handleGuildMemberJoinSecurity(member, ctx);
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {

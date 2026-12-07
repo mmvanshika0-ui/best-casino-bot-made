@@ -82,9 +82,22 @@ export const balanceCommand: CommandModule = {
     .setDescription('View your (or another user\'s) chip balance')
     .addUserOption((opt) => opt.setName('user').setDescription('Player to inspect')),
   async execute(interaction, ctx) {
-    await interaction.deferReply();
     const target = interaction.options.getUser('user') ?? interaction.user;
     const user = ctx.db.getOrCreateUser(target.id, target.username);
+    if (target.id !== interaction.user.id && user.is_private === 1) {
+      await interaction.reply({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xf43f5e)
+            .setTitle('🔒 Private Profile')
+            .setDescription(`**${target.username}** has set their balance & profile to **Private**.`),
+        ],
+        ephemeral: true,
+      });
+      return;
+    }
+
+    await interaction.deferReply();
     const avatarDataUri = await fetchAvatarDataUri(target);
 
     const png = renderBalanceCardImage({
@@ -108,6 +121,18 @@ export const profileCommand: CommandModule = {
   async execute(interaction, ctx) {
     const target = interaction.options.getUser('user') ?? interaction.user;
     const user = ctx.db.getOrCreateUser(target.id, target.username);
+    if (target.id !== interaction.user.id && user.is_private === 1) {
+      await interaction.reply({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xf43f5e)
+            .setTitle('🔒 Private Profile')
+            .setDescription(`**${target.username}** has set their profile & balance to **Private**.`),
+        ],
+        ephemeral: true,
+      });
+      return;
+    }
     const rank = ctx.db.getCurrentRank(user.wagered_cents);
     const stats = ctx.db.db
       .prepare(
